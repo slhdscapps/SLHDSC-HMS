@@ -1,12 +1,28 @@
 import JSZip from 'jszip';
-import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
-import { auth, db, serverTimestamp, todayStr } from './firebase';
-import { fetchCollection, saveSetting } from './dataService';
-import { getFileBlob, saveFileBlob } from './docVault';
+import {
+  collection,
+  doc,
+  documentId,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  setDoc,
+  startAfter,
+  updateDoc,
+  type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
+} from 'firebase/firestore';
+import { auth, db, getDriveAccessToken, serverTimestamp, todayStr } from './firebase';
+import { saveSetting } from './dataService';
+import { getFileBlob, isDriveStorageRef, saveFileBlob } from './docVault';
+import { uploadBackupArchiveToDrive } from './driveVault';
 import type { HospitalDocument } from './types';
 
 export const BACKUP_APP_ID = 'ShriLakshmiHMS';
-export const BACKUP_VERSION = 1;
+export const BACKUP_VERSION = 2;
 
 export interface CollectionSpec {
   name: string;
@@ -16,7 +32,8 @@ export interface CollectionSpec {
   adminOnly?: boolean;
 }
 
-// Mirrors firestore.rules validation blueprints so restore writes never fail on unknown fields.
+// Mirrors firestore.rules validation blueprints across ALL 26 hospital collections
+// so backups capture every field and restores never fail on unknown keys.
 export const BACKUP_COLLECTIONS: CollectionSpec[] = [
   {
     name: 'patients',
@@ -47,7 +64,11 @@ export const BACKUP_COLLECTIONS: CollectionSpec[] = [
     allowedKeys: [
       'appointmentNo', 'tokenNo', 'patientId', 'patientName', 'patientCode',
       'doctorId', 'doctorName', 'department', 'date', 'timeSlot', 'visitType',
-      'status', 'fee', 'notes',
+      'status', 'fee', 'discount', 'discountType', 'discountValue',
+      'opDiscount', 'labDiscount', 'procBedDiscount', 'paidAmount', 'balanceDue',
+      'paymentMode', 'paymentStatus', 'splitPayments', 'followUpDate',
+      'followUpCallDone', 'followUpCallCompletedAt', 'followUpCallBy',
+      'followUpCallRemarks', 'isValidOp', 'validOpRefNo', 'remarks', 'notes',
     ],
   },
   {
@@ -68,7 +89,8 @@ export const BACKUP_COLLECTIONS: CollectionSpec[] = [
       'rxNumber', 'patientId', 'patientName', 'patientCode', 'doctorId',
       'doctorName', 'doctorQualifications', 'doctorRegNo', 'consultationId',
       'date', 'symptoms', 'diagnosis', 'medicines', 'labTestsRecommended',
-      'instructions', 'followUpDate', 'revisionCount', 'revisions',
+      'instructions', 'followUpDate', 'followUpCallDone', 'followUpCallCompletedAt',
+      'followUpCallBy', 'followUpCallRemarks', 'revisionCount', 'revisions',
     ],
   },
   {
@@ -120,8 +142,8 @@ export const BACKUP_COLLECTIONS: CollectionSpec[] = [
     mode: 'standard',
     allowedKeys: [
       'poNumber', 'invoiceNo', 'invoiceDate', 'supplierId', 'supplierName',
-      'items', 'subtotal', 'discount', 'gstAmount', 'totalAmount', 'paidAmount',
-      'paymentStatus', 'status',
+      'items', 'subtotal', 'discount', 'discountType', 'discountValue',
+      'gstAmount', 'totalAmount', 'paidAmount', 'paymentStatus', 'remarks', 'status',
     ],
   },
   {
@@ -130,9 +152,10 @@ export const BACKUP_COLLECTIONS: CollectionSpec[] = [
     mode: 'standard',
     allowedKeys: [
       'invoiceNo', 'patientId', 'patientName', 'prescriptionId', 'items',
-      'subtotal', 'discount', 'gstAmount', 'totalAmount', 'paidAmount',
-      'paymentMode', 'splitPayments', 'paymentStatus', 'billingStaff',
-      'saleDate', 'returnReason', 'status',
+      'subtotal', 'discount', 'discountType', 'discountValue', 'gstAmount',
+      'totalAmount', 'paidAmount', 'paymentMode', 'splitPayments',
+      'paymentStatus', 'billingStaff', 'saleDate', 'saleTime', 'saleTimeMs',
+      'returnReason', 'status',
     ],
   },
   {
@@ -155,7 +178,7 @@ export const BACKUP_COLLECTIONS: CollectionSpec[] = [
       'sampleBarcode', 'collectionDate', 'collectedBy', 'priority',
       'clinicalNotes', 'sampleStatus', 'rejectionReason', 'reportStatus',
       'parameters', 'hasCritical', 'remarks', 'technicianName', 'verifiedBy',
-      'price', 'paymentStatus', 'orderedDate',
+      'price', 'paymentStatus', 'paymentMode', 'orderedDate',
     ],
   },
   {
@@ -164,8 +187,9 @@ export const BACKUP_COLLECTIONS: CollectionSpec[] = [
     mode: 'standard',
     allowedKeys: [
       'invoiceNo', 'patientId', 'patientName', 'category', 'items', 'subtotal',
-      'discount', 'gstAmount', 'depositApplied', 'totalAmount', 'paidAmount',
-      'balanceDue', 'paymentMode', 'paymentStatus', 'paymentHistory', 'cashierName', 'notes', 'date',
+      'discount', 'discountType', 'discountValue', 'gstAmount', 'depositApplied',
+      'totalAmount', 'paidAmount', 'balanceDue', 'paymentMode', 'splitPayments',
+      'paymentStatus', 'paymentHistory', 'cashierName', 'notes', 'date',
     ],
   },
   {
@@ -197,9 +221,21 @@ export const BACKUP_COLLECTIONS: CollectionSpec[] = [
       'closingNo', 'date', 'closedAtStr', 'closedAtMs', 'closedBy', 'collectedBy',
       'openingFloat', 'opCashIn', 'opDigitalIn', 'labCashIn', 'labDigitalIn',
       'procBedCashIn', 'procBedDigitalIn', 'expensesCashOut', 'expensesDigitalOut',
+      'changeInCashIn', 'changeInDigitalIn',
       'cumOpCashToday', 'cumOpDigitalToday', 'cumLabCashToday', 'cumLabDigitalToday',
       'cumProcBedCashToday', 'cumProcBedDigitalToday', 'cumHospitalExpCashToday', 'cumHospitalExpDigitalToday',
+      'cumHospitalChangeInCashToday', 'cumHospitalChangeInDigitalToday',
       'expectedCash', 'collectedCash', 'remainingFloat', 'digitalTotal', 'remarks',
+    ],
+  },
+  {
+    name: 'relievingNotes',
+    label: 'Shift Handover / Relieving Notes',
+    mode: 'standard',
+    allowedKeys: [
+      'noteNo', 'date', 'timeStr', 'portal', 'shiftType', 'givenByStaffName',
+      'relievedToStaffName', 'department', 'notes', 'pendingTasks',
+      'cashHandover', 'whatsappShared', 'createdAtMs',
     ],
   },
   {
@@ -266,7 +302,7 @@ export const BACKUP_COLLECTIONS: CollectionSpec[] = [
   },
   {
     name: 'settings',
-    label: 'System Settings',
+    label: 'System Settings & Hospital Profile',
     mode: 'setting',
     allowedKeys: ['key', 'data'],
   },
@@ -277,10 +313,14 @@ export interface BackupPayload {
   version: number;
   hospitalName: string;
   createdAtIso: string;
+  createdAtLocal?: string;
   dateStr: string;
   createdByName: string;
   createdByEmail: string;
   totalRecords: number;
+  collectionCounts?: Record<string, number>;
+  driveConnectedAtBackup?: boolean;
+  localPrefs?: Record<string, string>;
   collections: Record<string, Record<string, unknown>[]>;
 }
 
@@ -296,6 +336,48 @@ export interface RestoreSummary {
   skipped: number;
   filesRestored: number;
   errors: string[];
+}
+
+export interface ZipBackupResult {
+  payload: BackupPayload;
+  filesIncluded: number;
+  filesMissing: number;
+  fileName: string;
+  driveFileId?: string;
+  driveWebViewLink?: string;
+  driveFolderUrl?: string;
+}
+
+const LOCAL_PREF_PREFIXES = ['slhdsc_', 'pharmacy_pending_', 'medcore_theme', 'slh_theme'];
+
+function collectLocalPrefs(): Record<string, string> {
+  const out: Record<string, string> = {};
+  try {
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (!k) continue;
+      if (LOCAL_PREF_PREFIXES.some((prefix) => k.startsWith(prefix))) {
+        const val = window.localStorage.getItem(k);
+        if (val !== null) out[k] = val;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return out;
+}
+
+function restoreLocalPrefs(prefs?: Record<string, string>): void {
+  if (!prefs || typeof prefs !== 'object') return;
+  try {
+    Object.entries(prefs).forEach(([k, v]) => {
+      if (typeof v === 'string' && LOCAL_PREF_PREFIXES.some((prefix) => k.startsWith(prefix))) {
+        window.localStorage.setItem(k, v);
+      }
+    });
+  } catch {
+    // ignore storage errors
+  }
 }
 
 function stripFirestoreValues(value: unknown): unknown {
@@ -323,6 +405,59 @@ function stripFirestoreValues(value: unknown): unknown {
   return value;
 }
 
+/**
+ * Fetches 100% of records in a Firestore collection using deterministic documentId() pagination
+ * so large hospitals never hit a silent 1,000-record cutoff during full backup.
+ */
+async function fetchAllCollectionPaginated(
+  colName: string,
+  pageSize = 500,
+  onPage?: (countSoFar: number) => void
+): Promise<Record<string, unknown>[]> {
+  if (!auth.currentUser) return [];
+  const results: Record<string, unknown>[] = [];
+  let lastDoc: QueryDocumentSnapshot | null = null;
+  const colRef = collection(db, colName);
+
+  while (true) {
+    const q: Query<DocumentData> = lastDoc
+      ? query(colRef, orderBy(documentId()), startAfter(lastDoc), limit(pageSize))
+      : query(colRef, orderBy(documentId()), limit(pageSize));
+    const snap = await getDocs(q);
+    if (snap.empty) break;
+    snap.docs.forEach((d: QueryDocumentSnapshot<DocumentData>) => {
+      results.push({ id: d.id, ...(d.data() as Record<string, unknown>) });
+    });
+    onPage?.(results.length);
+    if (snap.size < pageSize) break;
+    lastDoc = snap.docs[snap.docs.length - 1];
+  }
+  return results;
+}
+
+function formatLocalTimestampDisplay(date: Date): string {
+  return date.toLocaleString('en-IN', {
+    year: 'numeric',
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+  });
+}
+
+function backupTimestampSlug(date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const y = date.getFullYear();
+  const m = pad(date.getMonth() + 1);
+  const d = pad(date.getDate());
+  const hh = pad(date.getHours());
+  const mm = pad(date.getMinutes());
+  const ss = pad(date.getSeconds());
+  return `${y}-${m}-${d}_${hh}-${mm}-${ss}`;
+}
+
 export async function buildBackupPayload(
   createdByName: string,
   createdByEmail: string,
@@ -330,26 +465,35 @@ export async function buildBackupPayload(
   onProgress?: (msg: string) => void
 ): Promise<BackupPayload> {
   const collections: Record<string, Record<string, unknown>[]> = {};
+  const collectionCounts: Record<string, number> = {};
   let totalRecords = 0;
 
   for (const spec of BACKUP_COLLECTIONS) {
     if (spec.adminOnly && !isAdmin) continue;
-    onProgress?.(`Backing up ${spec.label}...`);
-    const rows = await fetchCollection<Record<string, unknown> & { id: string }>(spec.name, 1000);
+    onProgress?.(`Reading ${spec.label}...`);
+    const rows = await fetchAllCollectionPaginated(spec.name, 500, (n) => {
+      if (n > 500) onProgress?.(`Reading ${spec.label} (${n} records)...`);
+    });
     const cleaned = rows.map((row) => stripFirestoreValues(row) as Record<string, unknown>);
     collections[spec.name] = cleaned;
+    collectionCounts[spec.name] = cleaned.length;
     totalRecords += cleaned.length;
   }
 
+  const now = new Date();
   return {
     app: BACKUP_APP_ID,
     version: BACKUP_VERSION,
     hospitalName: 'Shri Lakshmi Hospital & Diabetes Specialty Center',
-    createdAtIso: new Date().toISOString(),
+    createdAtIso: now.toISOString(),
+    createdAtLocal: formatLocalTimestampDisplay(now),
     dateStr: todayStr(),
     createdByName,
     createdByEmail,
     totalRecords,
+    collectionCounts,
+    driveConnectedAtBackup: Boolean(getDriveAccessToken()),
+    localPrefs: collectLocalPrefs(),
     collections,
   };
 }
@@ -363,13 +507,6 @@ function triggerDownload(blob: Blob, fileName: string) {
   URL.revokeObjectURL(url);
 }
 
-function backupTimestampSlug() {
-  const now = new Date();
-  const date = now.toISOString().slice(0, 10);
-  const time = now.toTimeString().slice(0, 5).replace(':', '');
-  return `${date}_${time}`;
-}
-
 export async function downloadFullBackupJson(
   createdByName: string,
   createdByEmail: string,
@@ -377,15 +514,17 @@ export async function downloadFullBackupJson(
   onProgress?: (msg: string) => void
 ): Promise<BackupPayload> {
   const payload = await buildBackupPayload(createdByName, createdByEmail, isAdmin, onProgress);
-  const fileName = `ShriLakshmi_FullBackup_${backupTimestampSlug()}.json`;
+  const fileName = `ShriLakshmi_FULL_BACKUP_${backupTimestampSlug(new Date(payload.createdAtIso))}.json`;
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   triggerDownload(blob, fileName);
   if (isAdmin) {
     await saveSetting('last-backup', {
       dateStr: payload.dateStr,
       iso: payload.createdAtIso,
+      localDisplay: payload.createdAtLocal,
       format: 'JSON',
       totalRecords: payload.totalRecords,
+      collectionsCount: Object.keys(payload.collections).length,
       byName: createdByName,
       fileName,
     });
@@ -393,27 +532,44 @@ export async function downloadFullBackupJson(
   return payload;
 }
 
-export async function downloadFullBackupZip(
+async function buildFullBackupZipBlob(
   createdByName: string,
   createdByEmail: string,
   isAdmin: boolean,
   onProgress?: (msg: string) => void
-): Promise<{ payload: BackupPayload; filesIncluded: number }> {
+): Promise<{ content: Blob; payload: BackupPayload; filesIncluded: number; filesMissing: number; fileName: string }> {
   const payload = await buildBackupPayload(createdByName, createdByEmail, isAdmin, onProgress);
   const zip = new JSZip();
   zip.file('backup.json', JSON.stringify(payload, null, 2));
 
-  const docs = (payload.collections.documents || []) as unknown as HospitalDocument[];
-  const lines = ['Id,FileName,PatientName,PatientId,Category,Size,UploadedBy,UploadedDate,IncludedBinary'];
-  let filesIncluded = 0;
+  // Add a human-readable CSV table of record counts per collection for quick verification.
+  const summaryLines = ['CollectionKey,Label,RecordCount'];
+  for (const spec of BACKUP_COLLECTIONS) {
+    const count = payload.collectionCounts?.[spec.name];
+    if (count === undefined) continue;
+    summaryLines.push(`"${spec.name}","${spec.label.replace(/"/g, '""')}",${count}`);
+  }
+  zip.file('collections_summary.csv', summaryLines.join('\n'));
 
-  onProgress?.('Packaging uploaded medical files...');
-  for (const d of docs) {
+  const docs = (payload.collections.documents || []) as unknown as HospitalDocument[];
+  const lines = ['Id,FileName,PatientName,PatientId,Category,Size,UploadedBy,UploadedDate,Storage,IncludedBinary'];
+  let filesIncluded = 0;
+  let filesMissing = 0;
+
+  if (docs.length > 0) {
+    onProgress?.(`Packaging medical files (0/${docs.length})...`);
+  }
+  for (let i = 0; i < docs.length; i += 1) {
+    const d = docs[i];
+    onProgress?.(`Packaging medical files (${i + 1}/${docs.length}): ${d.fileName}`);
     const storageKey = d.storageRef || d.id;
     const blob = await getFileBlob(storageKey);
     if (blob) {
-      zip.file(`documents/${storageKey}__${d.fileName}`, blob);
+      const safeFile = (d.fileName || 'file').replace(/[^a-zA-Z0-9._-]/g, '_');
+      zip.file(`documents/${encodeURIComponent(storageKey)}__${safeFile}`, blob);
       filesIncluded++;
+    } else {
+      filesMissing++;
     }
     const esc = (v: string) => `"${String(v || '').replace(/"/g, '""')}"`;
     lines.push(
@@ -426,6 +582,7 @@ export async function downloadFullBackupZip(
         esc(d.fileSizeLabel || ''),
         esc(d.uploadedBy),
         esc(d.uploadedDate),
+        isDriveStorageRef(d.storageRef) ? 'Google Drive' : 'Local',
         blob ? 'Yes' : 'No',
       ].join(',')
     );
@@ -434,33 +591,112 @@ export async function downloadFullBackupZip(
   zip.file(
     'README_RECOVERY.txt',
     [
-      'Shri Lakshmi Hospital & Diabetes Specialty Center — Full Backup Archive',
-      `Created: ${payload.createdAtIso}`,
-      `Created By: ${createdByName} (${createdByEmail})`,
+      'Shri Lakshmi Hospital & Diabetes Specialty Center — COMPLETE FULL BACKUP ARCHIVE',
+      `Snapshot Taken (Local): ${payload.createdAtLocal}`,
+      `Snapshot Taken (ISO):   ${payload.createdAtIso}`,
+      `Created By:             ${createdByName} (${createdByEmail})`,
+      `Collections Included:   ${Object.keys(payload.collections).length}`,
       `Total Database Records: ${payload.totalRecords}`,
-      `Local Document Files Included: ${filesIncluded}`,
+      `Medical Files Included: ${filesIncluded} / ${docs.length}`,
+      ...(filesMissing > 0
+        ? [
+            `Medical Files Missing:  ${filesMissing} (connect Google Drive before downloading if files are stored in Drive, or run backup from the uploading device for local-only files)`,
+          ]
+        : []),
       '',
-      'To recover: Sign in as Hospital Admin -> Import / Export -> Full Daily Backup & Recovery -> Select this .zip file -> Choose Merge or Full Restore.',
+      'WHAT IS INSIDE THIS SINGLE FILE:',
+      '- backup.json: All patients, doctors, appointments, OPD/IPD, prescriptions, pharmacy inventory, distributors, purchases, sales, lab master & orders, invoices, expenses, counter closings, handover/relieving notes, staff, roles, invites, stock logs, notifications, audit logs, hospital profile/settings, document metadata, and local counter preferences.',
+      '- documents/: Actual uploaded PDFs, X-rays, scans, prescriptions, and photos fetched from local cache and Google Drive.',
+      '- collections_summary.csv & documents_manifest.csv: Human-readable inventory of everything captured.',
+      '',
+      'HOW TO RESTORE IF THE APP IS EVER CORRUPTED OR RESET:',
+      '1. Open Shri Lakshmi HMS and sign in as Hospital Admin.',
+      '2. Go to Import / Export -> Complete Full Backup & One-File Recovery.',
+      '3. Click "Choose Backup File" (or pick directly from Google Drive Saved Backups).',
+      '4. Select "Merge Missing Only" (safe recovery) or "Full Restore (Overwrite Existing)", then click Restore.',
     ].join('\n')
   );
 
-  onProgress?.('Compressing backup archive...');
-  const content = await zip.generateAsync({ type: 'blob' });
-  const fileName = `ShriLakshmi_FullBackup_${backupTimestampSlug()}.zip`;
+  onProgress?.('Compressing complete backup archive...');
+  const content = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+  const fileName = `ShriLakshmi_FULL_BACKUP_${backupTimestampSlug(new Date(payload.createdAtIso))}.zip`;
+  return { content, payload, filesIncluded, filesMissing, fileName };
+}
+
+export async function downloadFullBackupZip(
+  createdByName: string,
+  createdByEmail: string,
+  isAdmin: boolean,
+  onProgress?: (msg: string) => void
+): Promise<ZipBackupResult> {
+  const { content, payload, filesIncluded, filesMissing, fileName } = await buildFullBackupZipBlob(
+    createdByName,
+    createdByEmail,
+    isAdmin,
+    onProgress
+  );
   triggerDownload(content, fileName);
 
   if (isAdmin) {
     await saveSetting('last-backup', {
       dateStr: payload.dateStr,
       iso: payload.createdAtIso,
+      localDisplay: payload.createdAtLocal,
       format: 'ZIP',
+      destination: 'Computer',
       totalRecords: payload.totalRecords,
+      collectionsCount: Object.keys(payload.collections).length,
       filesIncluded,
+      filesMissing,
       byName: createdByName,
       fileName,
     });
   }
-  return { payload, filesIncluded };
+  return { payload, filesIncluded, filesMissing, fileName };
+}
+
+export async function saveFullBackupToDrive(
+  createdByName: string,
+  createdByEmail: string,
+  isAdmin: boolean,
+  onProgress?: (msg: string) => void
+): Promise<ZipBackupResult> {
+  const { content, payload, filesIncluded, filesMissing, fileName } = await buildFullBackupZipBlob(
+    createdByName,
+    createdByEmail,
+    isAdmin,
+    onProgress
+  );
+  onProgress?.('Uploading complete backup archive to Google Drive...');
+  const uploaded = await uploadBackupArchiveToDrive(content, fileName, payload.totalRecords);
+
+  if (isAdmin) {
+    await saveSetting('last-backup', {
+      dateStr: payload.dateStr,
+      iso: payload.createdAtIso,
+      localDisplay: payload.createdAtLocal,
+      format: 'ZIP',
+      destination: 'Google Drive',
+      driveFileId: uploaded.fileId,
+      ...(uploaded.webViewLink ? { driveWebViewLink: uploaded.webViewLink } : {}),
+      driveFolderUrl: uploaded.folderUrl,
+      totalRecords: payload.totalRecords,
+      collectionsCount: Object.keys(payload.collections).length,
+      filesIncluded,
+      filesMissing,
+      byName: createdByName,
+      fileName,
+    });
+  }
+  return {
+    payload,
+    filesIncluded,
+    filesMissing,
+    fileName,
+    driveFileId: uploaded.fileId,
+    driveWebViewLink: uploaded.webViewLink,
+    driveFolderUrl: uploaded.folderUrl,
+  };
 }
 
 export async function parseBackupFile(file: File): Promise<ParsedBackup> {
@@ -479,7 +715,13 @@ export async function parseBackupFile(file: File): Promise<ParsedBackup> {
     for (const entry of docEntries) {
       const base = entry.name.slice('documents/'.length);
       const sep = base.indexOf('__');
-      const key = sep > 0 ? base.slice(0, sep) : base;
+      const rawKey = sep > 0 ? base.slice(0, sep) : base;
+      let key = rawKey;
+      try {
+        key = decodeURIComponent(rawKey);
+      } catch {
+        key = rawKey;
+      }
       zipFiles[key] = await entry.async('blob');
     }
   } else {
@@ -613,7 +855,13 @@ export async function restoreFromBackup(
     }
   }
 
-  // Restore embedded document binaries back into IndexedDB if present in a ZIP backup.
+  // Restore saved local preferences (theme, pending counter adjustments).
+  if (parsed.payload.localPrefs) {
+    restoreLocalPrefs(parsed.payload.localPrefs);
+  }
+
+  // Restore embedded document binaries into local IndexedDB cache so previews work immediately
+  // and local-only files can be synced to Google Drive once connected.
   if (parsed.zipFiles) {
     onProgress?.('Restoring uploaded document files...');
     for (const [key, blob] of Object.entries(parsed.zipFiles)) {

@@ -66,7 +66,7 @@ export function AdminExpensesView({
   const [formDescription, setFormDescription] = useState<string>('');
   const [formVendor, setFormVendor] = useState<string>('');
   const [formAmount, setFormAmount] = useState<string>('');
-  const [formPaymentMode, setFormPaymentMode] = useState<Expense['paymentMode']>('Bank Transfer');
+  const [formPaymentMode, setFormPaymentMode] = useState<Expense['paymentMode']>('DMK Account');
   const [formRefNo, setFormRefNo] = useState<string>('');
   const [formDate, setFormDate] = useState<string>(todayStr());
   const [formNotes, setFormNotes] = useState<string>('');
@@ -590,10 +590,9 @@ export function AdminExpensesView({
                 onChange={(e) => setFormPaymentMode(e.target.value as Expense['paymentMode'])}
                 className={inputCls}
               >
-                <option value="Bank Transfer">Bank Transfer (NEFT/RTGS)</option>
-                <option value="UPI">UPI / PhonePe</option>
                 <option value="Cash">Cash</option>
-                <option value="Card">Card</option>
+                <option value="PhonePe">PhonePe</option>
+                <option value="DMK Account">DMK Account</option>
               </select>
             </Field>
 

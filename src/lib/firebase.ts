@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import {
   getFirestore,
   doc,
@@ -11,8 +11,60 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+export const WORKSPACE_SCOPES = ['https://www.googleapis.com/auth/drive.file'];
 export const googleProvider = new GoogleAuthProvider();
+WORKSPACE_SCOPES.forEach((scope) => googleProvider.addScope(scope));
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Store Google Drive OAuth access tokens in memory only (never localStorage/sessionStorage).
+let cachedDriveAccessToken: string | null = null;
+const driveTokenListeners = new Set<(connected: boolean) => void>();
+
+function notifyDriveTokenListeners() {
+  const connected = Boolean(cachedDriveAccessToken);
+  driveTokenListeners.forEach((cb) => cb(connected));
+}
+
+export function setDriveAccessToken(token: string | null): void {
+  cachedDriveAccessToken = token && token.trim() ? token.trim() : null;
+  notifyDriveTokenListeners();
+}
+
+export function getDriveAccessToken(): string | null {
+  return cachedDriveAccessToken;
+}
+
+export function clearDriveAccessToken(): void {
+  if (cachedDriveAccessToken === null) return;
+  cachedDriveAccessToken = null;
+  notifyDriveTokenListeners();
+}
+
+export function subscribeDriveToken(cb: (connected: boolean) => void): () => void {
+  driveTokenListeners.add(cb);
+  cb(Boolean(cachedDriveAccessToken));
+  return () => {
+    driveTokenListeners.delete(cb);
+  };
+}
+
+export async function requestDriveAccessToken(): Promise<string> {
+  const provider = new GoogleAuthProvider();
+  WORKSPACE_SCOPES.forEach((scope) => provider.addScope(scope));
+  if (auth.currentUser?.email) {
+    provider.setCustomParameters({ login_hint: auth.currentUser.email, prompt: 'consent' });
+  } else {
+    provider.setCustomParameters({ prompt: 'select_account' });
+  }
+  const result = await signInWithPopup(auth, provider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  const token = credential?.accessToken;
+  if (!token) {
+    throw new Error('Google Drive permission was not granted. Please try again and allow Drive access.');
+  }
+  setDriveAccessToken(token);
+  return token;
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -99,6 +151,29 @@ export function nowDisplay(): string {
 
 export function clip(val: string | undefined | null, max: number): string {
   return (val || '').trim().slice(0, max);
+}
+
+export function calcAgeFromDob(dobStr: string | undefined | null): number | undefined {
+  const s = (dobStr || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return undefined;
+  const [y, m, d] = s.split('-').map(Number);
+  if (!y || !m || !d) return undefined;
+  const today = new Date();
+  let age = today.getFullYear() - y;
+  const monthDiff = today.getMonth() + 1 - m;
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < d)) {
+    age -= 1;
+  }
+  if (!Number.isFinite(age) || age < 0 || age > 130) return undefined;
+  return age;
+}
+
+export function calcDobFromAge(ageNum: number | undefined | null): string {
+  if (ageNum === undefined || ageNum === null || !Number.isFinite(ageNum)) return '';
+  const rounded = Math.round(ageNum);
+  if (rounded < 0 || rounded > 130) return '';
+  const year = Math.max(1900, new Date().getFullYear() - rounded);
+  return `${year}-01-01`;
 }
 
 export { serverTimestamp };

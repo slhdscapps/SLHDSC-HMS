@@ -12,9 +12,10 @@ import {
   Image as ImageIcon,
 } from 'lucide-react';
 import { Appointment, HospitalDocument, Patient } from '../../lib/types';
-import { getFileBlob } from '../../lib/docVault';
+import { fetchFileBlobWithStatus, isDriveStorageRef } from '../../lib/docVault';
 import {
   Modal,
+  ConfirmDialog,
   Field,
   inputCls,
   btnPrimaryCls,
@@ -82,7 +83,8 @@ export function AppointmentFilesModal({
   const [capturedBlob, setCapturedBlob] = useState<Blob | null>(null);
 
   // Preview modal state
-  const [previewDoc, setPreviewDoc] = useState<{ name: string; url: string; type: string } | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<{ name: string; url: string; type: string; message?: string } | null>(null);
+  const [confirmDeleteDoc, setConfirmDeleteDoc] = useState<HospitalDocument | null>(null);
 
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
@@ -550,18 +552,22 @@ export function AppointmentFilesModal({
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-[#0F172A] dark:text-[#F1F5F9] truncate">{d.fileName}</div>
                         <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8] truncate">
-                          {d.category} · {d.fileSizeLabel || '-'} · {d.uploadedDate}
+                          {d.category} · {d.fileSizeLabel || '-'} · {d.uploadedDate} ·{' '}
+                          <span className={isDriveStorageRef(d.storageRef) ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#B45309] dark:text-[#FBBF24]'}>
+                            {isDriveStorageRef(d.storageRef) ? 'Drive' : 'Local'}
+                          </span>
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
                           onClick={async () => {
-                            const blob = await getFileBlob(d.storageRef || d.id);
+                            const res = await fetchFileBlobWithStatus(d.storageRef || d.id);
                             setPreviewDoc({
                               name: d.fileName,
-                              url: blob ? URL.createObjectURL(blob) : '',
+                              url: res.blob ? URL.createObjectURL(res.blob) : '',
                               type: d.fileType,
+                              message: res.message,
                             });
                           }}
                           className={btnGhostCls}
@@ -572,9 +578,17 @@ export function AppointmentFilesModal({
                         <button
                           type="button"
                           onClick={async () => {
-                            const blob = await getFileBlob(d.storageRef || d.id);
-                            if (!blob) return;
-                            const url = URL.createObjectURL(blob);
+                            const res = await fetchFileBlobWithStatus(d.storageRef || d.id);
+                            if (!res.blob) {
+                              setPreviewDoc({
+                                name: d.fileName,
+                                url: '',
+                                type: d.fileType,
+                                message: res.message || 'Unable to download this file.',
+                              });
+                              return;
+                            }
+                            const url = URL.createObjectURL(res.blob);
                             const a = document.createElement('a');
                             a.href = url;
                             a.download = d.fileName;
@@ -589,7 +603,7 @@ export function AppointmentFilesModal({
                         {canDelete && onDelete && (
                           <button
                             type="button"
-                            onClick={() => onDelete(d)}
+                            onClick={() => setConfirmDeleteDoc(d)}
                             className="p-1.5 text-[#DC2626] dark:text-[#F87171] hover:bg-red-50 dark:hover:bg-[#DC2626]/20 rounded cursor-pointer"
                             title="Delete"
                           >
@@ -633,10 +647,30 @@ export function AppointmentFilesModal({
           )
         ) : (
           <p className="text-sm text-[#64748B] dark:text-[#94A3B8] text-center py-8">
-            Preview binary is stored on the uploading device. Metadata record is synced in Firestore.
+            {previewDoc?.message || 'File preview is stored on the uploading device. Connect Google Drive to access backed-up files.'}
           </p>
         )}
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteDoc)}
+        title="Delete document?"
+        message={
+          confirmDeleteDoc
+            ? isDriveStorageRef(confirmDeleteDoc.storageRef)
+              ? `Delete "${confirmDeleteDoc.fileName}"? This removes the record from the hospital app and deletes its Google Drive backup if Drive is connected.`
+              : `Delete "${confirmDeleteDoc.fileName}" from the hospital app and this device?`
+            : ''
+        }
+        confirmLabel="Delete"
+        danger
+        onCancel={() => setConfirmDeleteDoc(null)}
+        onConfirm={async () => {
+          const target = confirmDeleteDoc;
+          setConfirmDeleteDoc(null);
+          if (target && onDelete) await onDelete(target);
+        }}
+      />
     </>
   );
 }

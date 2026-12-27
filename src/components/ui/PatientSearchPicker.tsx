@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useMemo, useRef, useState 
 import { createPortal } from 'react-dom';
 import { Phone, Search, User, UserPlus, UserRound, X } from 'lucide-react';
 import { Patient } from '../../lib/types';
+import { calcAgeFromDob, calcDobFromAge } from '../../lib/firebase';
 import { btnPrimaryCls, btnSecondaryCls, Field, inputCls } from './Primitives';
 
 export interface QuickAddPatientContextValue {
@@ -71,10 +72,12 @@ export function PatientSearchPicker({
   const [familyRefName, setFamilyRefName] = useState<string | null>(null);
   const [quickForm, setQuickForm] = useState({
     fullName: '',
-    phone: '',
-    whatsapp: '',
     gender: 'Male' as Patient['gender'],
+    dob: '',
     age: '',
+    phone: '',
+    bloodGroup: '',
+    guardianName: '',
     address: '',
   });
 
@@ -128,10 +131,12 @@ export function PatientSearchPicker({
     setFamilyRefName(null);
     setQuickForm({
       fullName: looksLikePhone ? '' : trimmed,
-      phone: looksLikePhone ? trimmed : '',
-      whatsapp: '',
       gender: 'Male',
+      dob: '',
       age: '',
+      phone: looksLikePhone ? trimmed : '',
+      bloodGroup: '',
+      guardianName: '',
       address: '',
     });
     setQuickError(null);
@@ -143,10 +148,12 @@ export function PatientSearchPicker({
     setFamilyRefName(source.fullName);
     setQuickForm({
       fullName: '',
-      phone: source.phone || '',
-      whatsapp: source.whatsapp || source.phone || '',
       gender: 'Male',
+      dob: '',
       age: '',
+      phone: source.phone || '',
+      bloodGroup: '',
+      guardianName: source.fullName || '',
       address: source.address || '',
     });
     setQuickError(null);
@@ -159,24 +166,32 @@ export function PatientSearchPicker({
     const fullName = quickForm.fullName.trim();
     const phone = quickForm.phone.trim();
     if (!fullName) {
-      setQuickError('Please enter patient full name.');
+      setQuickError('Please enter patient name.');
       return;
     }
     if (!phone) {
-      setQuickError('Please enter patient mobile number.');
+      setQuickError('Please enter mobile / WhatsApp number.');
       return;
     }
     setQuickError(null);
     setQuickSaving(true);
     try {
+      const parsedAge = quickForm.age.trim() ? Number(quickForm.age) : NaN;
+      const cleanDob = quickForm.dob.trim() || (Number.isFinite(parsedAge) ? calcDobFromAge(parsedAge) : '');
+      const cleanAge = Number.isFinite(parsedAge)
+        ? Math.max(0, Math.min(130, Math.round(parsedAge)))
+        : calcAgeFromDob(cleanDob);
+      const caseOf = quickForm.guardianName.trim() || familyRefName || '';
       const payload: Partial<Patient> = {
         fullName,
         phone,
+        whatsapp: phone,
         gender: quickForm.gender || 'Male',
         category: 'General',
-        ...(familyRefName ? { guardianName: familyRefName } : {}),
-        ...(quickForm.age.trim() ? { age: Math.max(0, Math.min(130, Number(quickForm.age))) } : {}),
-        ...(quickForm.whatsapp.trim() ? { whatsapp: quickForm.whatsapp.trim() } : {}),
+        ...(cleanDob ? { dob: cleanDob } : {}),
+        ...(cleanAge !== undefined ? { age: cleanAge } : {}),
+        ...(quickForm.bloodGroup.trim() ? { bloodGroup: quickForm.bloodGroup.trim() } : {}),
+        ...(caseOf ? { guardianName: caseOf } : {}),
         ...(quickForm.address.trim() ? { address: quickForm.address.trim() } : {}),
       };
       const newId = await quickCreatePatient(payload);
@@ -259,7 +274,7 @@ export function PatientSearchPicker({
                   </div>
                 )}
                 <div className="grid sm:grid-cols-3 gap-3">
-                  <Field label="Full Name" required className="sm:col-span-2">
+                  <Field label="Name" required className="sm:col-span-2">
                     <input
                       autoFocus
                       value={quickForm.fullName}
@@ -279,19 +294,19 @@ export function PatientSearchPicker({
                       <option value="Other">Other</option>
                     </select>
                   </Field>
-                  <Field label="Mobile Number" required>
+                  <Field label="Date of Birth">
                     <input
-                      value={quickForm.phone}
-                      onChange={(e) => setQuickForm((prev) => ({ ...prev, phone: e.target.value }))}
-                      placeholder="10-digit mobile"
-                      className={inputCls}
-                    />
-                  </Field>
-                  <Field label="WhatsApp Number">
-                    <input
-                      value={quickForm.whatsapp}
-                      onChange={(e) => setQuickForm((prev) => ({ ...prev, whatsapp: e.target.value }))}
-                      placeholder="Optional"
+                      type="date"
+                      value={quickForm.dob}
+                      onChange={(e) => {
+                        const nextDob = e.target.value;
+                        const computed = calcAgeFromDob(nextDob);
+                        setQuickForm((prev) => ({
+                          ...prev,
+                          dob: nextDob,
+                          age: nextDob && computed !== undefined ? String(computed) : '',
+                        }));
+                      }}
                       className={inputCls}
                     />
                   </Field>
@@ -301,16 +316,58 @@ export function PatientSearchPicker({
                       min={0}
                       max={130}
                       value={quickForm.age}
-                      onChange={(e) => setQuickForm((prev) => ({ ...prev, age: e.target.value }))}
-                      placeholder="Optional"
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (raw === '') {
+                          setQuickForm((prev) => ({ ...prev, age: '', dob: '' }));
+                          return;
+                        }
+                        const n = Number(raw);
+                        if (!Number.isFinite(n)) return;
+                        const clamped = Math.max(0, Math.min(130, Math.round(n)));
+                        setQuickForm((prev) => ({
+                          ...prev,
+                          age: String(clamped),
+                          dob: calcDobFromAge(clamped),
+                        }));
+                      }}
+                      placeholder="Auto from DOB"
                       className={inputCls}
                     />
                   </Field>
-                  <Field label="Address / Area" className="sm:col-span-3">
+                  <Field label="Blood Group">
+                    <select
+                      value={quickForm.bloodGroup}
+                      onChange={(e) => setQuickForm((prev) => ({ ...prev, bloodGroup: e.target.value }))}
+                      className={inputCls}
+                    >
+                      <option value="">Select</option>
+                      {['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'].map((b) => (
+                        <option key={b} value={b}>{b}</option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="Mobile / WhatsApp" required>
+                    <input
+                      value={quickForm.phone}
+                      onChange={(e) => setQuickForm((prev) => ({ ...prev, phone: e.target.value }))}
+                      placeholder="Mobile & WhatsApp"
+                      className={inputCls}
+                    />
+                  </Field>
+                  <Field label="Case Of (C/O)" className="sm:col-span-2">
+                    <input
+                      value={quickForm.guardianName}
+                      onChange={(e) => setQuickForm((prev) => ({ ...prev, guardianName: e.target.value }))}
+                      placeholder="S/O, W/O, D/O, or Guardian"
+                      className={inputCls}
+                    />
+                  </Field>
+                  <Field label="Address" className="sm:col-span-3">
                     <input
                       value={quickForm.address}
                       onChange={(e) => setQuickForm((prev) => ({ ...prev, address: e.target.value }))}
-                      placeholder="Optional"
+                      placeholder="House no., street, area"
                       className={inputCls}
                     />
                   </Field>

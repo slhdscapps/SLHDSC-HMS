@@ -478,7 +478,7 @@ export interface PharmacyPurchase {
 }
 
 export interface SplitPayment {
-  mode: 'Cash' | 'UPI' | 'Card' | 'Bank Transfer' | 'Credit';
+  mode: 'Cash' | 'PhonePe' | 'DMK Account' | 'UPI' | 'Card' | 'Bank Transfer' | 'Credit';
   amount: number;
 }
 
@@ -496,7 +496,7 @@ export interface PharmacySale {
   gstAmount?: number;
   totalAmount: number;
   paidAmount?: number;
-  paymentMode: 'Cash' | 'UPI' | 'Card' | 'Bank Transfer' | 'Credit' | 'Mixed';
+  paymentMode: 'Cash' | 'PhonePe' | 'DMK Account' | 'UPI' | 'Card' | 'Bank Transfer' | 'Credit' | 'Mixed';
   splitPayments?: SplitPayment[];
   paymentStatus: 'Paid' | 'Partial' | 'Pending' | 'Refunded';
   billingStaff?: string;
@@ -638,6 +638,7 @@ export interface LabOrder {
   verifiedBy?: string;
   price: number;
   paymentStatus?: 'Paid' | 'Pending';
+  paymentMode?: string;
   orderedDate: string;
   createdBy: string;
 }
@@ -701,7 +702,7 @@ export interface Expense {
   description: string;
   vendor?: string;
   amount: number;
-  paymentMode: 'Cash' | 'UPI' | 'Card' | 'Bank Transfer';
+  paymentMode: 'Cash' | 'PhonePe' | 'DMK Account' | 'UPI' | 'Card' | 'Bank Transfer';
   referenceNo?: string;
   paidBy?: string;
   notes?: string;

@@ -533,7 +533,7 @@ export function PharmacyView({
     entryType: 'expense_out' | 'change_in';
     date: string;
     staff: string;
-    paymentMode: 'Cash' | 'UPI' | 'Card' | 'Bank Transfer';
+    paymentMode: 'Cash' | 'PhonePe' | 'DMK Account' | 'UPI' | 'Card' | 'Bank Transfer';
     amount: number;
     description: string;
     timeStr: string;
@@ -559,7 +559,7 @@ export function PharmacyView({
     staff: '',
     cashBefore: '0',
     phonePeBefore: '0',
-    paymentMode: 'Cash' as 'Cash' | 'UPI' | 'Card' | 'Bank Transfer',
+    paymentMode: 'Cash' as 'Cash' | 'PhonePe' | 'DMK Account' | 'UPI' | 'Card' | 'Bank Transfer',
     amount: '0',
     description: '',
   });
@@ -696,7 +696,7 @@ export function PharmacyView({
             saleDue += amt;
           } else if (m === 'upi' || m.includes('phonepe') || m.includes('gpay') || m.includes('paytm')) {
             saleUpi += amt;
-          } else if (m === 'card' || m === 'bank transfer' || m === 'bank') {
+          } else if (m.includes('dmk') || m === 'card' || m === 'bank transfer' || m === 'bank') {
             saleCardBank += amt;
           } else {
             saleCash += amt;
@@ -709,7 +709,7 @@ export function PharmacyView({
           const m = (s.paymentMode || 'Cash').toLowerCase();
           if (m === 'upi' || m.includes('phonepe') || m.includes('gpay') || m.includes('paytm')) {
             saleUpi += paid;
-          } else if (m === 'card' || m === 'bank transfer' || m === 'bank') {
+          } else if (m.includes('dmk') || m === 'card' || m === 'bank transfer' || m === 'bank') {
             saleCardBank += paid;
           } else if (m !== 'credit') {
             saleCash += paid;
@@ -761,7 +761,7 @@ export function PharmacyView({
             const m = (sp.mode || '').toLowerCase();
             if (m === 'upi' || m.includes('phonepe') || m.includes('gpay') || m.includes('paytm')) {
               todayPhonePeSale += amt;
-            } else if (m === 'card' || m === 'bank transfer' || m === 'bank') {
+            } else if (m.includes('dmk') || m === 'card' || m === 'bank transfer' || m === 'bank') {
               todayCardBankSale += amt;
             } else if (m !== 'credit' && m !== 'due') {
               todayCashSale += amt;
@@ -772,7 +772,7 @@ export function PharmacyView({
           const m = (inv.paymentMode || 'Cash').toLowerCase();
           if (m === 'upi' || m.includes('phonepe') || m.includes('gpay') || m.includes('paytm')) {
             todayPhonePeSale += paid;
-          } else if (m === 'card' || m === 'bank transfer' || m === 'bank') {
+          } else if (m.includes('dmk') || m === 'card' || m === 'bank transfer' || m === 'bank') {
             todayCardBankSale += paid;
           } else if (m !== 'credit' && m !== 'due') {
             todayCashSale += paid;
@@ -1349,8 +1349,8 @@ export function PharmacyView({
   const splitEntries: SplitPayment[] = useMemo(() => {
     const list: SplitPayment[] = [];
     if (Number(splitCash) > 0) list.push({ mode: 'Cash', amount: Number(splitCash) });
-    if (Number(splitUpi) > 0) list.push({ mode: 'UPI', amount: Number(splitUpi) });
-    if (Number(splitCard) > 0) list.push({ mode: 'Card', amount: Number(splitCard) });
+    if (Number(splitUpi) > 0) list.push({ mode: 'PhonePe', amount: Number(splitUpi) });
+    if (Number(splitCard) > 0) list.push({ mode: 'DMK Account', amount: Number(splitCard) });
     if (Number(splitCredit) > 0) list.push({ mode: 'Credit', amount: Number(splitCredit) });
     return list;
   }, [splitCash, splitUpi, splitCard, splitCredit]);
@@ -1609,7 +1609,7 @@ export function PharmacyView({
           const m = (sp.mode || '').toLowerCase();
           if (m === 'upi' || m.includes('phonepe') || m.includes('gpay') || m.includes('paytm')) {
             cumPhonePeToday += sign * amt;
-          } else if (m !== 'credit' && m !== 'due' && m !== 'card' && m !== 'bank transfer' && m !== 'bank') {
+          } else if (m !== 'credit' && m !== 'due' && !m.includes('dmk') && m !== 'card' && m !== 'bank transfer' && m !== 'bank') {
             cumCashToday += sign * amt;
           }
         }
@@ -1619,7 +1619,7 @@ export function PharmacyView({
           const m = (s.paymentMode || 'Cash').toLowerCase();
           if (m === 'upi' || m.includes('phonepe') || m.includes('gpay') || m.includes('paytm')) {
             cumPhonePeToday += sign * paid;
-          } else if (m !== 'credit' && m !== 'card' && m !== 'bank transfer' && m !== 'bank') {
+          } else if (m !== 'credit' && !m.includes('dmk') && m !== 'card' && m !== 'bank transfer' && m !== 'bank') {
             cumCashToday += sign * paid;
           }
         }
@@ -1688,7 +1688,7 @@ export function PharmacyView({
 
   useEffect(() => {
     if (tab !== 'pos') return;
-    const MODES: PharmacySale['paymentMode'][] = ['Cash', 'UPI', 'Card', 'Credit', 'Mixed'];
+    const MODES: PharmacySale['paymentMode'][] = ['Cash', 'PhonePe', 'DMK Account', 'Credit', 'Mixed'];
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'F2') {
         e.preventDefault();
@@ -1742,7 +1742,7 @@ export function PharmacyView({
       if (amt <= 0) continue;
       const kind = classifyPharmacyExpenseKind(exp);
       const isCash = (exp.paymentMode || 'Cash').toLowerCase() === 'cash';
-      const isUpi = (exp.paymentMode || '').toLowerCase() === 'upi';
+      const isUpi = (exp.paymentMode || '').toLowerCase() === 'upi' || (exp.paymentMode || '').toLowerCase().includes('phonepe');
 
       if (kind === 'expense_out') {
         if (isCash) cumExpOutCashToday += amt;
@@ -1855,7 +1855,7 @@ export function PharmacyView({
             if (m === 'upi' || m.includes('phonepe') || m.includes('gpay') || m.includes('paytm')) {
               returnsUpiSinceClose += amt;
               dayRow.returnsUpi += amt;
-            } else if (m !== 'card' && m !== 'bank transfer' && m !== 'bank') {
+            } else if (!m.includes('dmk') && m !== 'card' && m !== 'bank transfer' && m !== 'bank') {
               returnsCashSinceClose += amt;
               dayRow.returnsCash += amt;
             }
@@ -1865,7 +1865,7 @@ export function PharmacyView({
           if (m === 'upi' || m.includes('phonepe') || m.includes('gpay') || m.includes('paytm')) {
             returnsUpiSinceClose += refAmt;
             dayRow.returnsUpi += refAmt;
-          } else if (m !== 'credit' && m !== 'card' && m !== 'bank transfer' && m !== 'bank') {
+          } else if (m !== 'credit' && !m.includes('dmk') && m !== 'card' && m !== 'bank transfer' && m !== 'bank') {
             returnsCashSinceClose += refAmt;
             dayRow.returnsCash += refAmt;
           }
@@ -1885,7 +1885,7 @@ export function PharmacyView({
           } else if (m === 'upi' || m.includes('phonepe') || m.includes('gpay') || m.includes('paytm')) {
             phonePeSinceClose += amt;
             dayRow.phonePeIn += amt;
-          } else if (m === 'card' || m === 'bank transfer' || m === 'bank') {
+          } else if (m.includes('dmk') || m === 'card' || m === 'bank transfer' || m === 'bank') {
             cardBankSinceClose += amt;
             dayRow.cardBankIn += amt;
           } else {
@@ -1903,7 +1903,7 @@ export function PharmacyView({
           if (m === 'upi' || m.includes('phonepe') || m.includes('gpay') || m.includes('paytm')) {
             phonePeSinceClose += paid;
             dayRow.phonePeIn += paid;
-          } else if (m === 'card' || m === 'bank transfer' || m === 'bank') {
+          } else if (m.includes('dmk') || m === 'card' || m === 'bank transfer' || m === 'bank') {
             cardBankSinceClose += paid;
             dayRow.cardBankIn += paid;
           } else if (m !== 'credit') {
@@ -1943,7 +1943,7 @@ export function PharmacyView({
             if (m === 'upi' || m.includes('phonepe')) {
               phonePeSinceClose += inv.paidAmount;
               dayRow.phonePeIn += inv.paidAmount;
-            } else if (m === 'card' || m === 'bank transfer' || m === 'bank') {
+            } else if (m.includes('dmk') || m === 'card' || m === 'bank transfer' || m === 'bank') {
               cardBankSinceClose += inv.paidAmount;
               dayRow.cardBankIn += inv.paidAmount;
             } else if (m === 'cash') {
@@ -1995,7 +1995,7 @@ export function PharmacyView({
       if (amt <= 0) continue;
       const kind = classifyPharmacyExpenseKind(exp);
       const isCash = (exp.paymentMode || 'Cash').toLowerCase() === 'cash';
-      const isUpi = (exp.paymentMode || '').toLowerCase() === 'upi';
+      const isUpi = (exp.paymentMode || '').toLowerCase() === 'upi' || (exp.paymentMode || '').toLowerCase().includes('phonepe');
       const dayRow = ensureDay(exp.date || todayStr());
 
       if (kind === 'expense_out') {
@@ -2249,13 +2249,18 @@ export function PharmacyView({
   const expSlhdscFinalPhonePe = useMemo(() => {
     const before = Number(expSlhdscForm.phonePeBefore) || 0;
     const amt = Math.max(0, Number(expSlhdscForm.amount) || 0);
-    if (expSlhdscForm.paymentMode !== 'UPI') return Number(before.toFixed(2));
+    if (expSlhdscForm.paymentMode !== 'UPI' && expSlhdscForm.paymentMode !== 'PhonePe') return Number(before.toFixed(2));
     return Number((expSlhdscForm.entryType === 'change_in' ? before + amt : before - amt).toFixed(2));
   }, [expSlhdscForm]);
 
   const buildExpSlhdscMessage = () => {
     const amt = Math.max(0, Number(expSlhdscForm.amount) || 0);
-    const modeLabel = expSlhdscForm.paymentMode === 'UPI' ? 'PhonePe' : expSlhdscForm.paymentMode;
+    const modeLabel =
+      expSlhdscForm.paymentMode === 'UPI'
+        ? 'PhonePe'
+        : expSlhdscForm.paymentMode === 'Card' || expSlhdscForm.paymentMode === 'Bank Transfer'
+          ? 'DMK Account'
+          : expSlhdscForm.paymentMode;
     const entryLine =
       expSlhdscForm.entryType === 'change_in'
         ? `🔁 Expenses Out Change In: +${formatRs(amt)} (${modeLabel})`
@@ -2454,7 +2459,7 @@ export function PharmacyView({
         payModeLabel =
           sourceSale.paymentMode === 'UPI' ? 'PhonePe' : sourceSale.paymentMode || 'Cash';
         if (sourceSale.paymentMode === 'Cash') saleCashIn = paid;
-        else if (sourceSale.paymentMode === 'UPI') salePhonePeIn = paid;
+        else if (sourceSale.paymentMode === 'UPI' || sourceSale.paymentMode === 'PhonePe') salePhonePeIn = paid;
       }
       payStatusLabel =
         saleAmt === 0 || paid >= saleAmt
@@ -3322,7 +3327,7 @@ export function PharmacyView({
                     className={`${inputCls} disabled:bg-[#F1F5F9] dark:disabled:bg-[#1E293B] disabled:text-[#94A3B8]`}
                   >
                     <option value="Cash">Cash</option>
-                    <option value="UPI">PhonePe / UPI</option>
+                    <option value="UPI">PhonePe</option>
                   </select>
                 </Field>
                 <Field label="Amount (₹)">
@@ -3513,7 +3518,7 @@ export function PharmacyView({
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B] dark:text-[#94A3B8]">
                       <span>
-                        <span className="font-mono">{ex.date}</span> · {ex.paymentMode === 'UPI' ? 'PhonePe / UPI' : ex.paymentMode} · {ex.paidBy || '-'}
+                        <span className="font-mono">{ex.date}</span> · {ex.paymentMode === 'UPI' ? 'PhonePe' : ex.paymentMode === 'Card' || ex.paymentMode === 'Bank Transfer' ? 'DMK Account' : ex.paymentMode} · {ex.paidBy || '-'}
                       </span>
                       <div className="inline-flex items-center gap-1.5">
                         {(kind === 'expense_out' || kind === 'change_in') && (
@@ -4600,9 +4605,8 @@ export function PharmacyView({
                 <Field label="Payment Mode">
                   <select value={posMode} onChange={(e) => setPosMode(e.target.value as PharmacySale['paymentMode'])} className={inputCls}>
                     <option value="Cash">Cash</option>
-                    <option value="UPI">PhonePe / UPI</option>
-                    <option value="Card">Card</option>
-                    <option value="Bank Transfer">Bank Transfer</option>
+                    <option value="PhonePe">PhonePe</option>
+                    <option value="DMK Account">DMK Account</option>
                     <option value="Credit">Credit (Due)</option>
                     <option value="Mixed">Mixed / Split</option>
                   </select>
@@ -4662,8 +4666,8 @@ export function PharmacyView({
                   <div className="text-[11px] font-semibold text-[#475569] dark:text-[#CBD5E1]">Split Payment Allocation</div>
                   <div className="grid grid-cols-2 gap-2">
                     <input type="number" min={0} placeholder="Cash" value={splitCash} onChange={(e) => setSplitCash(e.target.value)} className={inputCls} />
-                    <input type="number" min={0} placeholder="PhonePe / UPI" value={splitUpi} onChange={(e) => setSplitUpi(e.target.value)} className={inputCls} />
-                    <input type="number" min={0} placeholder="Card" value={splitCard} onChange={(e) => setSplitCard(e.target.value)} className={inputCls} />
+                    <input type="number" min={0} placeholder="PhonePe" value={splitUpi} onChange={(e) => setSplitUpi(e.target.value)} className={inputCls} />
+                    <input type="number" min={0} placeholder="DMK Account" value={splitCard} onChange={(e) => setSplitCard(e.target.value)} className={inputCls} />
                     <input type="number" min={0} placeholder="Credit (Due)" value={splitCredit} onChange={(e) => setSplitCredit(e.target.value)} className={inputCls} />
                   </div>
                   <div className="flex justify-between text-[11px] font-mono tabular-nums text-[#64748B] dark:text-[#94A3B8]">

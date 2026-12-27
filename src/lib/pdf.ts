@@ -2495,8 +2495,8 @@ export function printPharmacySalesHistoryPdf(
     ? `<div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-bottom:10px;padding:8px;border:1px solid #cbd5e1;border-radius:4px;background:#f8fafc;font-size:7.8pt;">
         <div><div style="color:#64748b;">Total Sales</div><div class="mono" style="font-weight:700;color:${accent};">${escapeHtml(inr(summary.totalAmount))}</div></div>
         <div><div style="color:#64748b;">Cash</div><div class="mono" style="font-weight:700;">${escapeHtml(inr(summary.cashTotal))}</div></div>
-        <div><div style="color:#64748b;">PhonePe / UPI</div><div class="mono" style="font-weight:700;">${escapeHtml(inr(summary.upiTotal))}</div></div>
-        <div><div style="color:#64748b;">Card / Bank</div><div class="mono" style="font-weight:700;">${escapeHtml(inr(summary.cardBankTotal))}</div></div>
+        <div><div style="color:#64748b;">PhonePe</div><div class="mono" style="font-weight:700;">${escapeHtml(inr(summary.upiTotal))}</div></div>
+        <div><div style="color:#64748b;">DMK Account</div><div class="mono" style="font-weight:700;">${escapeHtml(inr(summary.cardBankTotal))}</div></div>
         <div><div style="color:#64748b;">Pending Due</div><div class="mono" style="font-weight:700;color:#b91c1c;">${escapeHtml(inr(summary.totalDue))}</div></div>
       </div>`
     : '';
@@ -2659,7 +2659,7 @@ export function downloadDailyCloseReportPdf(
     doc.setFontSize(8.2);
     doc.setTextColor(15, 23, 42);
     doc.text(
-      `Cash Net: INR ${sec.cashNet.toFixed(2)}   |   UPI / Card / Bank Net: INR ${sec.digitalNet.toFixed(2)}   |   Net Closing: INR ${sec.netClosing.toFixed(2)}`,
+      `Cash Net: INR ${sec.cashNet.toFixed(2)}   |   PhonePe / DMK Net: INR ${sec.digitalNet.toFixed(2)}   |   Net Closing: INR ${sec.netClosing.toFixed(2)}`,
       14,
       curY
     );
@@ -2673,7 +2673,7 @@ export function downloadDailyCloseReportPdf(
 
     autoTable(doc, {
       startY: curY + 3.5,
-      head: [['Department / Head', 'Count', 'Total Sale / Amt', 'Cash', 'UPI / PhonePe', 'Card / Bank', 'Due', 'Refund / Return', 'Due Received']],
+      head: [['Department / Head', 'Count', 'Total Sale / Amt', 'Cash', 'PhonePe', 'DMK Account', 'Due', 'Refund / Return', 'Due Received']],
       body: sec.rows.map((h) => {
         const nonRev = isNonRevenueDailyRow(h.key);
         return [
@@ -2735,7 +2735,7 @@ export function downloadDailyCloseReportPdf(
       doc.setTextColor(r, g, b);
       const summaryLabel = isHospitalOnly ? 'Hospital Day Closing' : 'Combined Day Closing';
       doc.text(
-        `${summaryLabel} — Net Cash In Hand: INR ${data.netCashInHand.toFixed(2)}   |   Net UPI / Card / Bank: INR ${data.netDigitalInBank.toFixed(2)}   |   ${summaryLabel}: INR ${data.netDayClosing.toFixed(2)}`,
+        `${summaryLabel} — Net Cash In Hand: INR ${data.netCashInHand.toFixed(2)}   |   Net PhonePe / DMK: INR ${data.netDigitalInBank.toFixed(2)}   |   ${summaryLabel}: INR ${data.netDayClosing.toFixed(2)}`,
         14,
         afterTablesY
       );
@@ -2758,7 +2758,7 @@ export function downloadDailyCloseReportPdf(
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(r, g, b);
     doc.text(
-      `Net Cash In Hand: INR ${data.netCashInHand.toFixed(2)}   |   Net UPI / Card / Bank: INR ${data.netDigitalInBank.toFixed(2)}   |   Net Day Closing: INR ${data.netDayClosing.toFixed(2)}`,
+      `Net Cash In Hand: INR ${data.netCashInHand.toFixed(2)}   |   Net PhonePe / DMK: INR ${data.netDigitalInBank.toFixed(2)}   |   Net Day Closing: INR ${data.netDayClosing.toFixed(2)}`,
       14,
       startY + 20
     );
@@ -2766,7 +2766,7 @@ export function downloadDailyCloseReportPdf(
 
     autoTable(doc, {
       startY: startY + 25,
-      head: [['Department / Head', 'Count', 'Total Sale / Amt', 'Cash', 'UPI / PhonePe', 'Card / Bank', 'Due', 'Refund / Return', 'Due Received']],
+      head: [['Department / Head', 'Count', 'Total Sale / Amt', 'Cash', 'PhonePe', 'DMK Account', 'Due', 'Refund / Return', 'Due Received']],
       body: data.list.map((h) => {
         const nonRev = isNonRevenueDailyRow(h.key);
         return [
@@ -2891,7 +2891,7 @@ export function printDailyCloseReportPdf(
           <div class="mono" style="font-size:10.5pt;font-weight:700;color:${sec.cashNet < 0 ? '#b91c1c' : '#0f172a'};">${escapeHtml(inr(sec.cashNet))}</div>
         </div>
         <div style="border:1px solid #cbd5e1;border-radius:4px;padding:6px 8px;background:#f8fafc;">
-          <div style="font-size:6.8pt;color:#64748b;">UPI / Card / Bank (Net)</div>
+          <div style="font-size:6.8pt;color:#64748b;">PhonePe / DMK (Net)</div>
           <div class="mono" style="font-size:10.5pt;font-weight:700;color:${sec.digitalNet < 0 ? '#b91c1c' : '#0f172a'};">${escapeHtml(inr(sec.digitalNet))}</div>
         </div>
         <div style="border:1.5px solid ${secAccent};border-radius:4px;padding:6px 8px;background:${secBg};">
@@ -2906,8 +2906,8 @@ export function printDailyCloseReportPdf(
             <th style="width:6%;text-align:right;">Count</th>
             <th style="width:12%;text-align:right;">Total Sale / Amt</th>
             <th style="width:10%;text-align:right;">Cash</th>
-            <th style="width:10%;text-align:right;">UPI / PhonePe</th>
-            <th style="width:10%;text-align:right;">Card / Bank</th>
+            <th style="width:10%;text-align:right;">PhonePe</th>
+            <th style="width:10%;text-align:right;">DMK Account</th>
             <th style="width:9%;text-align:right;">Due</th>
             <th style="width:9%;text-align:right;">Refund</th>
             <th style="width:10%;text-align:right;">Due Rec.</th>
@@ -2959,7 +2959,7 @@ export function printDailyCloseReportPdf(
                   <div class="mono" style="font-size:10.5pt;font-weight:700;color:${data.netCashInHand < 0 ? '#b91c1c' : '#0f172a'};">${escapeHtml(inr(data.netCashInHand))}</div>
                 </div>
                 <div style="border:1px solid #cbd5e1;border-radius:5px;padding:7px 9px;background:#f8fafc;">
-                  <div style="font-size:7pt;color:#64748b;">${isHospitalOnly ? 'Hospital UPI / Card / Bank' : 'Combined UPI / Card / Bank'}</div>
+                  <div style="font-size:7pt;color:#64748b;">${isHospitalOnly ? 'Hospital PhonePe / DMK' : 'Combined PhonePe / DMK'}</div>
                   <div class="mono" style="font-size:10.5pt;font-weight:700;color:${data.netDigitalInBank < 0 ? '#b91c1c' : '#0f172a'};">${escapeHtml(inr(data.netDigitalInBank))}</div>
                 </div>
                 <div style="border:1.5px solid ${accent};border-radius:5px;padding:7px 9px;background:#f0fdfa;">
@@ -2994,8 +2994,8 @@ export function printDailyCloseReportPdf(
               <th style="width:6%;text-align:right;">Count</th>
               <th style="width:12%;text-align:right;">Total Sale / Amt</th>
               <th style="width:10%;text-align:right;">Cash</th>
-              <th style="width:10%;text-align:right;">UPI / PhonePe</th>
-              <th style="width:10%;text-align:right;">Card / Bank</th>
+              <th style="width:10%;text-align:right;">PhonePe</th>
+              <th style="width:10%;text-align:right;">DMK Account</th>
               <th style="width:10%;text-align:right;">Due</th>
               <th style="width:10%;text-align:right;">Refund</th>
               <th style="width:10%;text-align:right;">Due Rec.</th>
@@ -3137,7 +3137,7 @@ export function downloadPnlReportPdf(
 
   autoTable(doc, {
     startY: startY + 25,
-    head: [['Payment-Mode Reconciliation', 'Cash', 'PhonePe / UPI', 'Card / Bank', 'Total']],
+    head: [['Payment-Mode Reconciliation', 'Cash', 'PhonePe', 'DMK Account', 'Total']],
     body: [
       ['Total Receipts (Net of Refunds)', data.netCashReceived.toFixed(2), data.netPhonePeReceived.toFixed(2), data.netCardBankReceived.toFixed(2), data.totalBusinessIn.toFixed(2)],
       ['Hospital Operational Expenses', (-data.hospExpCash).toFixed(2), (-data.hospExpUpi).toFixed(2), (-data.hospExpCardBank).toFixed(2), (-(data.hospExpCash + data.hospExpUpi + data.hospExpCardBank)).toFixed(2)],
@@ -3167,7 +3167,7 @@ export function downloadPnlReportPdf(
 
   autoTable(doc, {
     startY: yAfterRecon + 6,
-    head: [['Department Revenue', 'Bills', 'Gross Billed', 'Cash (Net)', 'PhonePe (Net)', 'Card/Bank', 'Due', 'Net Collected']],
+    head: [['Department Revenue', 'Bills', 'Gross Billed', 'Cash (Net)', 'PhonePe (Net)', 'DMK Account', 'Due', 'Net Collected']],
     body: data.headList.map((h) => {
       const cashNet = h.cash + h.dueReceivedCash - h.refundCash;
       const upiNet = h.upi + h.dueReceivedUpi - h.refundUpi;
@@ -3201,7 +3201,7 @@ export function downloadPnlReportPdf(
     const yAfterDept = (doc as jsPDF & { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || yAfterRecon + 45;
     autoTable(doc, {
       startY: yAfterDept + 6,
-      head: [['Expense Category', 'Group', 'Count', 'Cash', 'PhonePe / UPI', 'Card / Bank', 'Total']],
+      head: [['Expense Category', 'Group', 'Count', 'Cash', 'PhonePe', 'DMK Account', 'Total']],
       body: data.expenseCategories.map((c) => [
         c.label,
         c.group,
@@ -3340,8 +3340,8 @@ export function printPnlReportPdf(
         <tr>
           <th style="width:40%;">Line Item</th>
           <th style="width:15%;text-align:right;">Cash</th>
-          <th style="width:15%;text-align:right;">PhonePe / UPI</th>
-          <th style="width:15%;text-align:right;">Card / Bank</th>
+          <th style="width:15%;text-align:right;">PhonePe</th>
+          <th style="width:15%;text-align:right;">DMK Account</th>
           <th style="width:15%;text-align:right;">Total</th>
         </tr>
       </thead>
@@ -3401,7 +3401,7 @@ export function printPnlReportPdf(
           <th style="width:12%;text-align:right;">Gross Billed</th>
           <th style="width:12%;text-align:right;">Cash (Net)</th>
           <th style="width:13%;text-align:right;">PhonePe (Net)</th>
-          <th style="width:12%;text-align:right;">Card / Bank</th>
+          <th style="width:12%;text-align:right;">DMK Account</th>
           <th style="width:11%;text-align:right;">Due</th>
           <th style="width:14%;text-align:right;">Net Collected</th>
         </tr>
@@ -3415,8 +3415,8 @@ export function printPnlReportPdf(
         <tr>
           <th style="width:40%;">Category</th>
           <th style="width:15%;text-align:right;">Cash</th>
-          <th style="width:15%;text-align:right;">PhonePe / UPI</th>
-          <th style="width:15%;text-align:right;">Card / Bank</th>
+          <th style="width:15%;text-align:right;">PhonePe</th>
+          <th style="width:15%;text-align:right;">DMK Account</th>
           <th style="width:15%;text-align:right;">Total</th>
         </tr>
       </thead>

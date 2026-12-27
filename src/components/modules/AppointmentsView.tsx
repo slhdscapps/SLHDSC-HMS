@@ -82,6 +82,7 @@ import {
   PaymentEntryState,
   PaymentModeChoice,
   PaymentModeFields,
+  normalizeBasePaymentMode,
   resolvePaymentSummary,
 } from '../ui/PaymentModeFields';
 import {
@@ -168,9 +169,9 @@ const BED_PRESETS = [
 ];
 
 function paymentStateFromAppointment(a: Appointment): PaymentEntryState {
-  const modeRaw = (a.paymentMode || 'Cash') as PaymentModeChoice;
-  const validModes: PaymentModeChoice[] = ['Cash', 'UPI', 'Card', 'Bank Transfer', 'Split', 'Due'];
-  const mode: PaymentModeChoice = validModes.includes(modeRaw) ? modeRaw : 'Cash';
+  const modeRaw = a.paymentMode || 'Cash';
+  const mode: PaymentModeChoice =
+    modeRaw === 'Split' || modeRaw === 'Due' ? modeRaw : normalizeBasePaymentMode(modeRaw);
   const inferredStatus =
     a.paymentStatus === 'Paid'
       ? 'Paid'
@@ -184,19 +185,24 @@ function paymentStateFromAppointment(a: Appointment): PaymentEntryState {
               ? 'Paid'
               : undefined;
   if (mode === 'Split' && a.splitPayments && a.splitPayments.length > 0) {
-    const getAmt = (m: string) => {
-      const hit = a.splitPayments!.find((s) => s.mode === m);
-      return hit && hit.amount > 0 ? String(hit.amount) : '';
-    };
+    let cashSum = 0;
+    let phonepeSum = 0;
+    let dmkSum = 0;
+    for (const s of a.splitPayments) {
+      if (s.mode === 'Credit' || s.amount <= 0) continue;
+      const bucket = normalizeBasePaymentMode(s.mode);
+      if (bucket === 'PhonePe') phonepeSum += Number(s.amount) || 0;
+      else if (bucket === 'DMK Account') dmkSum += Number(s.amount) || 0;
+      else cashSum += Number(s.amount) || 0;
+    }
     return {
       mode: 'Split',
       statusChoice: inferredStatus,
       received: '',
       split: {
-        cash: getAmt('Cash'),
-        upi: getAmt('UPI'),
-        card: getAmt('Card'),
-        bank: getAmt('Bank Transfer'),
+        cash: cashSum > 0 ? String(Number(cashSum.toFixed(2))) : '',
+        phonepe: phonepeSum > 0 ? String(Number(phonepeSum.toFixed(2))) : '',
+        dmk: dmkSum > 0 ? String(Number(dmkSum.toFixed(2))) : '',
       },
     };
   }
@@ -488,6 +494,7 @@ export function AppointmentsView({
   const [catalogFilter, setCatalogFilter] = useState<'all' | 'tests' | 'packages'>('all');
   const [priority, setPriority] = useState<LabOrder['priority']>('Routine');
   const [orderPaymentStatus, setOrderPaymentStatus] = useState<'Paid' | 'Pending'>('Pending');
+  const [orderPaymentMode, setOrderPaymentMode] = useState<'Cash' | 'PhonePe' | 'DMK Account'>('Cash');
   const [clinicalNotes, setClinicalNotes] = useState('');
   const [orderingLab, setOrderingLab] = useState(false);
 
@@ -577,6 +584,7 @@ export function AppointmentsView({
   const [editRemarks, setEditRemarks] = useState('');
   const [editSampleStatus, setEditSampleStatus] = useState<LabOrder['sampleStatus']>('Collected');
   const [editPaymentStatus, setEditPaymentStatus] = useState<'Paid' | 'Pending'>('Pending');
+  const [editPaymentMode, setEditPaymentMode] = useState<'Cash' | 'PhonePe' | 'DMK Account'>('Cash');
   const [savingReport, setSavingReport] = useState(false);
 
   // Consolidated OP/Lab/Proc-Bed bill modal
@@ -1246,6 +1254,7 @@ export function AppointmentsView({
     setCatalogFilter('all');
     setPriority('Routine');
     setOrderPaymentStatus('Pending');
+    setOrderPaymentMode('Cash');
     setClinicalNotes('');
   };
 
@@ -1311,8 +1320,47 @@ export function AppointmentsView({
         hasCritical: false,
         price: selectedOrderTotal,
         paymentStatus: orderPaymentStatus,
+        ...(orderPaymentStatus === 'Paid' ? { paymentMode: orderPaymentMode } : {}),
         orderedDate: orderAppt.date || todayStr(),
       });
+      if (orderPaymentStatus === 'Paid' && selectedOrderTotal > 0 && onCreateInvoice) {
+        const orderDate = orderAppt.date || todayStr();
+        const labMaxSeq = invoices.reduce((max, inv) => {
+          const m = (inv.invoiceNo || '').match(/^INV-LAB-(\d+)$/);
+          const n = m ? Number(m[1]) : 0;
+          return Number.isFinite(n) && n > max ? n : max;
+        }, invoices.length);
+        const nowMs = Date.now();
+        await onCreateInvoice({
+          invoiceNo: `INV-LAB-${String(labMaxSeq + 1).padStart(3, '0')}`,
+          patientId: orderAppt.patientId,
+          patientName: orderAppt.patientName,
+          category: 'Laboratory Charges',
+          items: [{ name: combinedTestName.slice(0, 160), qty: 1, unitPrice: selectedOrderTotal, gstPercent: 0, amount: selectedOrderTotal }],
+          subtotal: selectedOrderTotal,
+          discount: 0,
+          gstAmount: 0,
+          depositApplied: 0,
+          totalAmount: selectedOrderTotal,
+          paidAmount: selectedOrderTotal,
+          balanceDue: 0,
+          paymentMode: orderPaymentMode,
+          paymentStatus: 'Paid',
+          paymentHistory: [
+            {
+              date: orderDate,
+              amount: selectedOrderTotal,
+              mode: orderPaymentMode,
+              type: 'Initial' as const,
+              by: staffName,
+              timestampMs: nowMs,
+            },
+          ],
+          cashierName: staffName,
+          notes: `Lab Order ${orderNo}`,
+          date: orderDate,
+        });
+      }
       setOrderAppt(null);
       setSelectedTestIds([]);
     } finally {
@@ -1330,6 +1378,7 @@ export function AppointmentsView({
     setEditRemarks(order.remarks || '');
     setEditSampleStatus(order.sampleStatus);
     setEditPaymentStatus(order.paymentStatus || 'Pending');
+    setEditPaymentMode(order.paymentMode ? normalizeBasePaymentMode(order.paymentMode) : 'Cash');
     setEditReportOrder(order);
   };
 
@@ -1355,6 +1404,7 @@ export function AppointmentsView({
         remarks: editRemarks.trim(),
         sampleStatus: editSampleStatus,
         paymentStatus: editPaymentStatus,
+        ...(editPaymentStatus === 'Paid' ? { paymentMode: editPaymentMode } : {}),
         ...(editSampleStatus !== 'Pending Collection'
           ? { collectionDate: editReportOrder.collectionDate || todayStr(), collectedBy: editReportOrder.collectedBy || staffName }
           : {}),
@@ -1364,6 +1414,64 @@ export function AppointmentsView({
           ? { verifiedBy: staffName }
           : {}),
       });
+      const orderPrice = Math.max(0, Number(editReportOrder.price) || 0);
+      if (
+        editPaymentStatus === 'Paid' &&
+        editReportOrder.paymentStatus !== 'Paid' &&
+        orderPrice > 0 &&
+        onCreateInvoice
+      ) {
+        const existingLinked = invoices.find(
+          (inv) =>
+            inv.paymentStatus !== 'Cancelled' &&
+            inv.paymentStatus !== 'Refunded' &&
+            classifyInvoiceSection(inv.category) === 'Lab' &&
+            inv.patientId === editReportOrder.patientId &&
+            Boolean(editReportOrder.orderNo && (inv.notes || '').includes(editReportOrder.orderNo))
+        );
+        if (existingLinked && onRecordInvoicePayment && (Number(existingLinked.balanceDue) || 0) > 0.01) {
+          await onRecordInvoicePayment(existingLinked, Number(existingLinked.balanceDue) || orderPrice, editPaymentMode, [
+            { mode: editPaymentMode, amount: Number(existingLinked.balanceDue) || orderPrice },
+          ]);
+        } else if (!existingLinked) {
+          const orderDate = editReportOrder.orderedDate || todayStr();
+          const labMaxSeq = invoices.reduce((max, inv) => {
+            const m = (inv.invoiceNo || '').match(/^INV-LAB-(\d+)$/);
+            const n = m ? Number(m[1]) : 0;
+            return Number.isFinite(n) && n > max ? n : max;
+          }, invoices.length);
+          const nowMs = Date.now();
+          await onCreateInvoice({
+            invoiceNo: `INV-LAB-${String(labMaxSeq + 1).padStart(3, '0')}`,
+            patientId: editReportOrder.patientId,
+            patientName: editReportOrder.patientName,
+            category: 'Laboratory Charges',
+            items: [{ name: editReportOrder.testName.slice(0, 160), qty: 1, unitPrice: orderPrice, gstPercent: 0, amount: orderPrice }],
+            subtotal: orderPrice,
+            discount: 0,
+            gstAmount: 0,
+            depositApplied: 0,
+            totalAmount: orderPrice,
+            paidAmount: orderPrice,
+            balanceDue: 0,
+            paymentMode: editPaymentMode,
+            paymentStatus: 'Paid',
+            paymentHistory: [
+              {
+                date: todayStr(),
+                amount: orderPrice,
+                mode: editPaymentMode,
+                type: orderDate === todayStr() ? ('Initial' as const) : ('Due Received' as const),
+                by: staffName,
+                timestampMs: nowMs,
+              },
+            ],
+            cashierName: staffName,
+            notes: `Lab Order ${editReportOrder.orderNo}`,
+            date: orderDate,
+          });
+        }
+      }
       setEditReportOrder(null);
     } finally {
       setSavingReport(false);
@@ -1551,11 +1659,7 @@ export function AppointmentsView({
       computeDiscountAmount(procSub, 'amount', a.procBedDiscount ?? 0);
     const paidSum = checkedItems.reduce((s, it) => s + it.paid, 0);
     const remainingDue = Math.max(0, Number((Math.max(0, grossSum - totalDisc) - paidSum).toFixed(2)));
-    const modeRaw = (a.paymentMode || 'Cash') as PaymentModeChoice;
-    const baseMode: PaymentModeChoice =
-      modeRaw === 'UPI' || modeRaw === 'Card' || modeRaw === 'Bank Transfer' || modeRaw === 'Cash'
-        ? modeRaw
-        : 'Cash';
+    const baseMode: PaymentModeChoice = normalizeBasePaymentMode(a.paymentMode);
 
     if (remainingDue > 0.01) {
       // Never auto-fill Paid for unpaid/new/second bills; show remaining due clearly until staff enters a payment.
@@ -1718,9 +1822,7 @@ export function AppointmentsView({
           : paidNowTotal > 0
             ? [
                 {
-                  mode: (['Cash', 'UPI', 'Card', 'Bank Transfer'].includes(billResolved.paymentModeLabel)
-                    ? billResolved.paymentModeLabel
-                    : 'Cash') as DueSplitResolvedEntry['mode'],
+                  mode: normalizeBasePaymentMode(billResolved.paymentModeLabel) as DueSplitResolvedEntry['mode'],
                   amount: paidNowTotal,
                 },
               ]
@@ -1779,12 +1881,17 @@ export function AppointmentsView({
         }
       }
 
-      // 3. Allocate directly to selected unpaid lab orders (Paid when fully settled; linked Partial invoice when partially paid)
+      // 3. Allocate directly to selected unpaid lab orders — ALWAYS create/update a linked Laboratory Charges invoice with exact paymentMode & splitPayments
       const selectedUnpaidLabOrders = selectedBillLines
         .filter((l) => l.key.startsWith('lab:'))
         .map((l) => labOrders.find((o) => o.id === l.key.slice(4)))
         .filter((o): o is LabOrder => Boolean(o && o.paymentStatus !== 'Paid' && (Number(o.price) || 0) > 0));
 
+      const labMaxSeqBase = invoices.reduce((max, inv) => {
+        const m = (inv.invoiceNo || '').match(/^INV-LAB-(\d+)$/);
+        const n = m ? Number(m[1]) : 0;
+        return Number.isFinite(n) && n > max ? n : max;
+      }, invoices.length);
       let createdLabInvOffset = 0;
       let labDiscLeft = Math.max(0, Number(labDiscountAmt) || 0);
       for (const order of selectedUnpaidLabOrders) {
@@ -1793,49 +1900,68 @@ export function AppointmentsView({
         labDiscLeft = Number((labDiscLeft - discForOrder).toFixed(2));
         const orderPayable = Math.max(0, Number((rawPrice - discForOrder).toFixed(2)));
         const alloc = takePayment(orderPayable);
-        if (orderPayable <= 0.01 || alloc.total >= orderPayable - 0.01) {
-          if (onUpdateLabOrder && (orderPayable <= 0.01 || alloc.total > 0)) {
-            await onUpdateLabOrder(order.id, { paymentStatus: 'Paid' });
+        const settled = orderPayable <= 0.01 || alloc.total >= orderPayable - 0.01;
+        const existingLinked = invoices.find(
+          (inv) =>
+            inv.paymentStatus !== 'Cancelled' &&
+            inv.paymentStatus !== 'Refunded' &&
+            classifyInvoiceSection(inv.category) === 'Lab' &&
+            inv.patientId === order.patientId &&
+            Boolean(order.orderNo && (inv.notes || '').includes(order.orderNo))
+        );
+
+        if (alloc.total > 0) {
+          if (existingLinked && onRecordInvoicePayment) {
+            await onRecordInvoicePayment(existingLinked, alloc.total, alloc.modeLabel, alloc.splits);
+          } else if (!existingLinked && onCreateInvoice) {
+            const invNo = `INV-LAB-${String(labMaxSeqBase + 1 + createdLabInvOffset).padStart(3, '0')}`;
+            createdLabInvOffset += 1;
+            const balRaw = Math.max(0, Number((orderPayable - alloc.total).toFixed(2)));
+            const bal = balRaw <= 0.01 ? 0 : balRaw;
+            const nowMs = Date.now();
+            const orderDate = order.orderedDate || todayStr();
+            const txType = orderDate === todayStr() ? ('Initial' as const) : ('Due Received' as const);
+            await onCreateInvoice({
+              invoiceNo: invNo,
+              patientId: order.patientId,
+              patientName: order.patientName,
+              category: 'Laboratory Charges',
+              items: [{ name: order.testName.slice(0, 160), qty: 1, unitPrice: rawPrice, gstPercent: 0, amount: rawPrice }],
+              subtotal: rawPrice,
+              discount: discForOrder,
+              gstAmount: 0,
+              depositApplied: 0,
+              totalAmount: orderPayable,
+              paidAmount: alloc.total,
+              balanceDue: bal,
+              paymentMode: alloc.modeLabel,
+              ...(alloc.splits.length > 1 || bal > 0.01
+                ? {
+                    splitPayments: [
+                      ...alloc.splits.map((sp) => ({ mode: sp.mode, amount: sp.amount })),
+                      ...(bal > 0.01 ? [{ mode: 'Credit' as const, amount: bal }] : []),
+                    ],
+                  }
+                : {}),
+              paymentStatus: bal <= 0.01 ? 'Paid' : 'Partial',
+              paymentHistory: alloc.splits.map((sp) => ({
+                date: todayStr(),
+                amount: sp.amount,
+                mode: sp.mode,
+                type: txType,
+                by: staffName,
+                timestampMs: nowMs,
+              })),
+              cashierName: staffName,
+              notes: `Lab Order ${order.orderNo}`,
+              date: orderDate,
+            });
           }
-        } else if (alloc.total > 0 && onCreateInvoice) {
-          const invNo = `INV-LAB-${String(invoices.length + 1 + createdLabInvOffset).padStart(3, '0')}`;
-          createdLabInvOffset += 1;
-          const bal = Math.max(0, Number((orderPayable - alloc.total).toFixed(2)));
-          const nowMs = Date.now();
-          await onCreateInvoice({
-            invoiceNo: invNo,
-            patientId: order.patientId,
-            patientName: order.patientName,
-            category: 'Laboratory Charges',
-            items: [{ name: order.testName.slice(0, 160), qty: 1, unitPrice: rawPrice, gstPercent: 0, amount: rawPrice }],
-            subtotal: rawPrice,
-            discount: discForOrder,
-            gstAmount: 0,
-            depositApplied: 0,
-            totalAmount: orderPayable,
-            paidAmount: alloc.total,
-            balanceDue: bal,
-            paymentMode: alloc.modeLabel,
-            ...(alloc.splits.length > 1 || bal > 0.01
-              ? {
-                  splitPayments: [
-                    ...alloc.splits.map((sp) => ({ mode: sp.mode, amount: sp.amount })),
-                    ...(bal > 0.01 ? [{ mode: 'Credit' as const, amount: bal }] : []),
-                  ],
-                }
-              : {}),
-            paymentStatus: 'Partial',
-            paymentHistory: alloc.splits.map((sp) => ({
-              date: todayStr(),
-              amount: sp.amount,
-              mode: sp.mode,
-              type: 'Due Received' as const,
-              by: staffName,
-              timestampMs: nowMs,
-            })),
-            cashierName: staffName,
-            notes: `Lab Order ${order.orderNo}`,
-            date: order.orderedDate || todayStr(),
+        }
+        if (settled && onUpdateLabOrder && (orderPayable <= 0.01 || alloc.total > 0)) {
+          await onUpdateLabOrder(order.id, {
+            paymentStatus: 'Paid',
+            paymentMode: alloc.total > 0 ? alloc.modeLabel : normalizeBasePaymentMode(order.paymentMode || 'Cash'),
           });
         }
       }
@@ -2155,8 +2281,23 @@ export function AppointmentsView({
         const paidNow = Number(Math.min(order.price, amt).toFixed(2));
         const rawBal = Math.max(0, Number((order.price - paidNow).toFixed(2)));
         const bal = rawBal <= 0.01 ? 0 : rawBal;
-        if (onCreateInvoice) {
-          const invNo = `INV-LAB-${String(invoices.length + 1).padStart(3, '0')}`;
+        const existingLinked = invoices.find(
+          (inv) =>
+            inv.paymentStatus !== 'Cancelled' &&
+            inv.paymentStatus !== 'Refunded' &&
+            classifyInvoiceSection(inv.category) === 'Lab' &&
+            inv.patientId === order.patientId &&
+            Boolean(order.orderNo && (inv.notes || '').includes(order.orderNo))
+        );
+        if (existingLinked && onRecordInvoicePayment) {
+          await onRecordInvoicePayment(existingLinked, paidNow, modeLabel, splitEntries);
+        } else if (!existingLinked && onCreateInvoice) {
+          const labMaxSeq = invoices.reduce((max, inv) => {
+            const m = (inv.invoiceNo || '').match(/^INV-LAB-(\d+)$/);
+            const n = m ? Number(m[1]) : 0;
+            return Number.isFinite(n) && n > max ? n : max;
+          }, invoices.length);
+          const invNo = `INV-LAB-${String(labMaxSeq + 1).padStart(3, '0')}`;
           const nowMs = Date.now();
           await onCreateInvoice({
             invoiceNo: invNo,
@@ -2184,11 +2325,11 @@ export function AppointmentsView({
             })),
             cashierName: staffName,
             notes: `Lab Order ${order.orderNo}`,
-            date: todayStr(),
+            date: order.orderedDate || todayStr(),
           });
         }
         if (bal <= 0.01 && onUpdateLabOrder) {
-          await onUpdateLabOrder(order.id, { paymentStatus: 'Paid' });
+          await onUpdateLabOrder(order.id, { paymentStatus: 'Paid', paymentMode: modeLabel });
         }
       }
       setCollectDueTarget(null);
@@ -3947,7 +4088,7 @@ export function AppointmentsView({
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className={`grid gap-3 ${orderPaymentStatus === 'Paid' ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2'}`}>
             <Field label="Priority">
               <select value={priority} onChange={(e) => setPriority(e.target.value as LabOrder['priority'])} className={inputCls}>
                 <option value="Routine">Routine</option>
@@ -3961,6 +4102,15 @@ export function AppointmentsView({
                 <option value="Paid">Paid</option>
               </select>
             </Field>
+            {orderPaymentStatus === 'Paid' && (
+              <Field label="Payment Mode">
+                <select value={orderPaymentMode} onChange={(e) => setOrderPaymentMode(e.target.value as 'Cash' | 'PhonePe' | 'DMK Account')} className={inputCls}>
+                  <option value="Cash">Cash</option>
+                  <option value="PhonePe">PhonePe</option>
+                  <option value="DMK Account">DMK Account</option>
+                </select>
+              </Field>
+            )}
           </div>
           <Field label="Clinical Notes">
             <input value={clinicalNotes} onChange={(e) => setClinicalNotes(e.target.value)} className={inputCls} placeholder="Fasting / clinical indication..." />
@@ -4053,7 +4203,7 @@ export function AppointmentsView({
                         <StatusText status={o.reportStatus} />
                       </div>
                       <div className="text-[11px] font-mono text-[#64748B] dark:text-[#94A3B8] tabular-nums mt-0.5">
-                        {o.orderNo} · {o.sampleBarcode || '-'} · {o.sampleStatus} · {formatCurrency(o.price)} ({o.paymentStatus || 'Pending'})
+                        {o.orderNo} · {o.sampleBarcode || '-'} · {o.sampleStatus} · {formatCurrency(o.price)} ({o.paymentStatus === 'Paid' && o.paymentMode ? `Paid · ${o.paymentMode}` : o.paymentStatus || 'Pending'})
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -4086,7 +4236,7 @@ export function AppointmentsView({
         maxWidth="max-w-3xl"
       >
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-3 p-3 bg-[#F8FAFC] dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-[#1E293B] rounded-lg">
+          <div className={`grid gap-3 p-3 bg-[#F8FAFC] dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-[#1E293B] rounded-lg ${editPaymentStatus === 'Paid' ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2'}`}>
             <Field label="Sample Status">
               <select value={editSampleStatus} onChange={(e) => setEditSampleStatus(e.target.value as LabOrder['sampleStatus'])} className={`${inputCls} py-1.5 text-xs`}>
                 <option>Pending Collection</option>
@@ -4101,6 +4251,15 @@ export function AppointmentsView({
                 <option value="Paid">Paid</option>
               </select>
             </Field>
+            {editPaymentStatus === 'Paid' && (
+              <Field label="Payment Mode">
+                <select value={editPaymentMode} onChange={(e) => setEditPaymentMode(e.target.value as 'Cash' | 'PhonePe' | 'DMK Account')} className={`${inputCls} py-1.5 text-xs`}>
+                  <option value="Cash">Cash</option>
+                  <option value="PhonePe">PhonePe</option>
+                  <option value="DMK Account">DMK Account</option>
+                </select>
+              </Field>
+            )}
           </div>
 
           <div className="max-h-72 overflow-y-auto border border-[#E2E8F0] dark:border-[#1E293B] rounded-lg">

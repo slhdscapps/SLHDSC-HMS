@@ -2,14 +2,13 @@ import React from 'react';
 import { PaymentEntry, SplitPayment } from '../../lib/types';
 import { formatCurrency, inputCls } from './Primitives';
 
-export type PaymentModeChoice = 'Cash' | 'UPI' | 'Card' | 'Bank Transfer' | 'Split' | 'Due';
+export type PaymentModeChoice = 'Cash' | 'PhonePe' | 'DMK Account' | 'Split' | 'Due';
 export type PaymentStatusChoice = 'Paid' | 'Partial' | 'Due';
 
 export interface SplitDraft {
   cash: string;
-  upi: string;
-  card: string;
-  bank: string;
+  phonepe: string;
+  dmk: string;
 }
 
 export interface PaymentEntryState {
@@ -19,7 +18,7 @@ export interface PaymentEntryState {
   split: SplitDraft;
 }
 
-export const EMPTY_SPLIT: SplitDraft = { cash: '', upi: '', card: '', bank: '' };
+export const EMPTY_SPLIT: SplitDraft = { cash: '', phonepe: '', dmk: '' };
 
 export const INITIAL_PAYMENT_STATE: PaymentEntryState = {
   mode: 'Cash',
@@ -27,6 +26,15 @@ export const INITIAL_PAYMENT_STATE: PaymentEntryState = {
   received: '',
   split: EMPTY_SPLIT,
 };
+
+export function normalizeBasePaymentMode(raw?: string): 'Cash' | 'PhonePe' | 'DMK Account' {
+  const m = (raw || '').toLowerCase();
+  if (m === 'phonepe' || m === 'upi' || m.includes('gpay') || m.includes('paytm')) return 'PhonePe';
+  if (m.includes('dmk') || m === 'bank transfer' || m === 'bank' || m === 'card' || m === 'neft' || m === 'rtgs') {
+    return 'DMK Account';
+  }
+  return 'Cash';
+}
 
 export interface ResolvedPayment {
   paidNow: number;
@@ -60,13 +68,11 @@ export function resolvePaymentSummary(totalDue: number, state: PaymentEntryState
   if (state.mode === 'Split') {
     const entries: SplitPayment[] = [];
     const cashAmt = n(state.split.cash);
-    const upiAmt = n(state.split.upi);
-    const cardAmt = n(state.split.card);
-    const bankAmt = n(state.split.bank);
+    const phonepeAmt = n(state.split.phonepe);
+    const dmkAmt = n(state.split.dmk);
     if (cashAmt > 0) entries.push({ mode: 'Cash', amount: cashAmt });
-    if (upiAmt > 0) entries.push({ mode: 'UPI', amount: upiAmt });
-    if (cardAmt > 0) entries.push({ mode: 'Card', amount: cardAmt });
-    if (bankAmt > 0) entries.push({ mode: 'Bank Transfer', amount: bankAmt });
+    if (phonepeAmt > 0) entries.push({ mode: 'PhonePe', amount: phonepeAmt });
+    if (dmkAmt > 0) entries.push({ mode: 'DMK Account', amount: dmkAmt });
 
     const paidSum = Number(entries.reduce((s, e) => s + e.amount, 0).toFixed(2));
     const dueAfter = Number(Math.max(0, target - paidSum).toFixed(2));
@@ -78,7 +84,7 @@ export function resolvePaymentSummary(totalDue: number, state: PaymentEntryState
     return {
       paidNow: paidSum,
       dueAfter,
-      paymentModeLabel: 'Split',
+      paymentModeLabel: entries.length === 1 ? entries[0].mode : 'Split',
       splitPayments: fullSplits,
       paymentStatus,
       displayStatus: paymentStatus === 'Paid' ? 'Paid' : paymentStatus === 'Partial' ? 'Partial' : 'Due',
@@ -120,7 +126,7 @@ interface PaymentModeFieldsProps {
   amountLabel?: string;
 }
 
-const MODES: PaymentModeChoice[] = ['Cash', 'UPI', 'Card', 'Bank Transfer', 'Split', 'Due'];
+const MODES: PaymentModeChoice[] = ['Cash', 'PhonePe', 'DMK Account', 'Split', 'Due'];
 const STATUS_OPTIONS: PaymentStatusChoice[] = ['Paid', 'Partial', 'Due'];
 
 export function PaymentModeFields({
@@ -218,7 +224,7 @@ export function PaymentModeFields({
 
         <div>
           <div className="text-xs font-medium text-[#475569] dark:text-[#CBD5E1] mb-1.5">Payment Mode</div>
-          <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
+          <div className="grid grid-cols-3 sm:grid-cols-5 gap-1">
             {MODES.map((m) => (
               <button
                 key={m}
@@ -235,7 +241,7 @@ export function PaymentModeFields({
                     });
                   }
                 }}
-                className={`px-1.5 py-1.5 text-[11px] font-medium rounded-md border cursor-pointer transition-colors ${
+                className={`px-1.5 py-1.5 text-[11px] font-medium rounded-md border cursor-pointer transition-colors whitespace-nowrap ${
                   state.mode === m
                     ? m === 'Due'
                       ? 'bg-[#B91C1C] border-[#B91C1C] text-white'
@@ -243,7 +249,7 @@ export function PaymentModeFields({
                     : 'bg-white dark:bg-[#1E293B] border-[#E2E8F0] dark:border-[#334155] text-[#475569] dark:text-[#CBD5E1] hover:border-[#94A3B8] dark:hover:border-[#64748B]'
                 }`}
               >
-                {m === 'Bank Transfer' ? 'Bank' : m}
+                {m === 'DMK Account' ? 'DMK' : m}
               </button>
             ))}
           </div>
@@ -258,13 +264,12 @@ export function PaymentModeFields({
               Payable: {formatCurrency(totalDue)}
             </span>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             {(
               [
                 ['cash', 'Cash'],
-                ['upi', 'UPI'],
-                ['card', 'Card'],
-                ['bank', 'Bank'],
+                ['phonepe', 'PhonePe'],
+                ['dmk', 'DMK Account'],
               ] as const
             ).map(([key, label]) => (
               <label key={key} className="block">

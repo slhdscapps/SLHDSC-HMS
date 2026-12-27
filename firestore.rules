@@ -395,7 +395,7 @@ service cloud.firestore {
         && isValidOptionalNumber(data, 'gstAmount')
         && data.totalAmount is number && data.totalAmount >= 0
         && isValidOptionalNumber(data, 'paidAmount')
-        && (data.paymentMode in ['Cash', 'UPI', 'Card', 'Bank Transfer', 'Credit', 'Mixed'])
+        && (data.paymentMode in ['Cash', 'PhonePe', 'DMK Account', 'UPI', 'Card', 'Bank Transfer', 'Credit', 'Mixed'])
         && (!('splitPayments' in data) || isValidBoundedList(data.splitPayments, 6))
         && (data.paymentStatus in ['Paid', 'Partial', 'Pending', 'Refunded'])
         && isValidOptionalString(data, 'billingStaff', 120)
@@ -463,7 +463,7 @@ service cloud.firestore {
 
     function isValidLabOrder(data) {
       return data.keys().hasAll(['orderNo', 'patientId', 'patientName', 'testName', 'sampleStatus', 'reportStatus', 'price', 'orderedDate', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['orderNo', 'patientId', 'patientName', 'doctorId', 'doctorName', 'appointmentId', 'testId', 'testName', 'category', 'sampleType', 'sampleBarcode', 'collectionDate', 'collectedBy', 'priority', 'clinicalNotes', 'sampleStatus', 'rejectionReason', 'reportStatus', 'parameters', 'hasCritical', 'remarks', 'technicianName', 'verifiedBy', 'price', 'paymentStatus', 'orderedDate', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orderNo', 'patientId', 'patientName', 'doctorId', 'doctorName', 'appointmentId', 'testId', 'testName', 'category', 'sampleType', 'sampleBarcode', 'collectionDate', 'collectedBy', 'priority', 'clinicalNotes', 'sampleStatus', 'rejectionReason', 'reportStatus', 'parameters', 'hasCritical', 'remarks', 'technicianName', 'verifiedBy', 'price', 'paymentStatus', 'paymentMode', 'orderedDate', 'createdBy', 'createdAt', 'updatedAt'])
         && isValidString(data.orderNo, 40)
         && isValidString(data.patientId, 128)
         && isValidString(data.patientName, 140)
@@ -489,6 +489,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'verifiedBy', 120)
         && data.price is number && data.price >= 0
         && (!('paymentStatus' in data) || data.paymentStatus in ['Paid', 'Pending'])
+        && isValidOptionalString(data, 'paymentMode', 40)
         && isValidString(data.orderedDate, 30)
         && isValidString(data.createdBy, 128)
         && data.createdAt is timestamp
@@ -532,7 +533,7 @@ service cloud.firestore {
         && isValidString(data.description, 400)
         && isValidOptionalString(data, 'vendor', 160)
         && data.amount is number && data.amount >= 0
-        && (data.paymentMode in ['Cash', 'UPI', 'Card', 'Bank Transfer'])
+        && (data.paymentMode in ['Cash', 'PhonePe', 'DMK Account', 'UPI', 'Card', 'Bank Transfer'])
         && isValidOptionalString(data, 'referenceNo', 80)
         && isValidOptionalString(data, 'paidBy', 120)
         && isValidOptionalString(data, 'notes', 600)
@@ -790,7 +791,7 @@ service cloud.firestore {
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if false;
+      allow delete: if isValidId(logId) && isAdmin();
     }
 
     // Role permission templates

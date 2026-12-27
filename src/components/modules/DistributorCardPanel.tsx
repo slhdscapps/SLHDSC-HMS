@@ -412,7 +412,7 @@ export function DistributorBillModal({
   const [invoiceDate, setInvoiceDate] = useState(todayStr());
   const [billAmount, setBillAmount] = useState<string>('');
   const [paidNow, setPaidNow] = useState<string>('0');
-  const [paidMode, setPaidMode] = useState<Expense['paymentMode']>('Bank Transfer');
+  const [paidMode, setPaidMode] = useState<Expense['paymentMode']>('DMK Account');
   const [referenceNo, setReferenceNo] = useState('');
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
@@ -423,7 +423,7 @@ export function DistributorBillModal({
       setInvoiceDate(todayStr());
       setBillAmount('');
       setPaidNow('0');
-      setPaidMode('Bank Transfer');
+      setPaidMode('DMK Account');
       setReferenceNo('');
       setRemarks('');
     }
@@ -536,10 +536,9 @@ export function DistributorBillModal({
               onChange={(e) => setPaidMode(e.target.value as Expense['paymentMode'])}
               className={inputCls}
             >
-              <option>Cash</option>
-              <option>UPI</option>
-              <option>Card</option>
-              <option>Bank Transfer</option>
+              <option value="Cash">Cash</option>
+              <option value="PhonePe">PhonePe</option>
+              <option value="DMK Account">DMK Account</option>
             </select>
           </Field>
           <Field label="Ref / UTR No">
@@ -609,7 +608,7 @@ export function DistributorPaymentModal({
 
   const [amount, setAmount] = useState<string>(String(distributor?.currentBalance || 0));
   const [date, setDate] = useState(todayStr());
-  const [paymentMode, setPaymentMode] = useState<Expense['paymentMode']>('Bank Transfer');
+  const [paymentMode, setPaymentMode] = useState<Expense['paymentMode']>('DMK Account');
   const [referenceNo, setReferenceNo] = useState('');
   const [targetPurchaseId, setTargetPurchaseId] = useState('');
   const [notes, setNotes] = useState('');
@@ -619,7 +618,7 @@ export function DistributorPaymentModal({
     if (distributor) {
       setAmount(String(distributor.currentBalance || 0));
       setDate(todayStr());
-      setPaymentMode('Bank Transfer');
+      setPaymentMode('DMK Account');
       setReferenceNo('');
       setTargetPurchaseId('');
       setNotes('');
@@ -695,10 +694,9 @@ export function DistributorPaymentModal({
               onChange={(e) => setPaymentMode(e.target.value as Expense['paymentMode'])}
               className={inputCls}
             >
-              <option>Cash</option>
-              <option>UPI</option>
-              <option>Card</option>
-              <option>Bank Transfer</option>
+              <option value="Cash">Cash</option>
+              <option value="PhonePe">PhonePe</option>
+              <option value="DMK Account">DMK Account</option>
             </select>
           </Field>
         </div>
@@ -768,7 +766,7 @@ export function DistributorServiceModal({
 }) {
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(todayStr());
-  const [paymentMode, setPaymentMode] = useState<Expense['paymentMode']>('Bank Transfer');
+  const [paymentMode, setPaymentMode] = useState<Expense['paymentMode']>('DMK Account');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -785,7 +783,7 @@ export function DistributorServiceModal({
     if (distributor) {
       setAmount('');
       setDate(todayStr());
-      setPaymentMode('Bank Transfer');
+      setPaymentMode('DMK Account');
       setNotes('');
     }
   }, [distributor?.id]);
@@ -856,10 +854,9 @@ export function DistributorServiceModal({
               onChange={(e) => setPaymentMode(e.target.value as Expense['paymentMode'])}
               className={inputCls}
             >
-              <option>Cash</option>
-              <option>UPI</option>
-              <option>Card</option>
-              <option>Bank Transfer</option>
+              <option value="Cash">Cash</option>
+              <option value="PhonePe">PhonePe</option>
+              <option value="DMK Account">DMK Account</option>
             </select>
           </Field>
         </div>

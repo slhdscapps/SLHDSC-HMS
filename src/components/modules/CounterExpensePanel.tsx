@@ -57,7 +57,7 @@ export function CounterExpensePanel({
   const today = todayStr();
   const [entryType, setEntryType] = useState<'expense_out' | 'change_in'>('expense_out');
   const [entryStaff, setEntryStaff] = useState(staffName);
-  const [paymentMode, setPaymentMode] = useState<'Cash' | 'UPI'>('Cash');
+  const [paymentMode, setPaymentMode] = useState<'Cash' | 'PhonePe' | 'DMK Account'>('Cash');
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(today);
   const [description, setDescription] = useState('');
@@ -278,11 +278,12 @@ export function CounterExpensePanel({
             <Field label="Mode">
               <select
                 value={paymentMode}
-                onChange={(e) => setPaymentMode(e.target.value as 'Cash' | 'UPI')}
+                onChange={(e) => setPaymentMode(e.target.value as 'Cash' | 'PhonePe' | 'DMK Account')}
                 className={inputCls}
               >
                 <option value="Cash">Cash</option>
-                <option value="UPI">PhonePe / UPI</option>
+                <option value="PhonePe">PhonePe</option>
+                <option value="DMK Account">DMK Account</option>
               </select>
             </Field>
             <Field label="Amount (₹)">

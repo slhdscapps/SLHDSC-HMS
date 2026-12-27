@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import * as XLSX from 'xlsx';
-import { Download, Upload, FileSpreadsheet, AlertTriangle, Archive, HardDriveDownload, RotateCcw, CheckCircle2, Trash2 } from 'lucide-react';
+import { Download, Upload, FileSpreadsheet, AlertTriangle, Archive, HardDriveDownload, RotateCcw, CheckCircle2, Trash2, Cloud, ExternalLink, RefreshCw, Clock } from 'lucide-react';
 import {
   Appointment,
   Distributor,
@@ -14,7 +14,14 @@ import {
   Prescription,
   StaffMember,
 } from '../../lib/types';
-import { exportDocumentsZip } from '../../lib/docVault';
+import { exportDocumentsZip, formatBytes, isDriveStorageRef } from '../../lib/docVault';
+import {
+  DRIVE_BACKUP_FOLDER_NAME,
+  DriveBackupEntry,
+  deleteFileFromDrive,
+  downloadFileFromDrive,
+  listDriveBackups,
+} from '../../lib/driveVault';
 import {
   BACKUP_COLLECTIONS,
   ParsedBackup,
@@ -23,16 +30,24 @@ import {
   downloadFullBackupZip,
   parseBackupFile,
   restoreFromBackup,
+  saveFullBackupToDrive,
 } from '../../lib/backup';
-import { todayStr } from '../../lib/firebase';
-import { SectionHeader, Modal, inputCls, btnPrimaryCls, btnSecondaryCls } from '../ui/Primitives';
+import { todayStr, calcAgeFromDob, calcDobFromAge } from '../../lib/firebase';
+import { SectionHeader, Modal, ConfirmDialog, inputCls, btnPrimaryCls, btnSecondaryCls, btnGhostCls } from '../ui/Primitives';
 
 export interface LastBackupMeta {
   dateStr?: string;
   iso?: string;
+  localDisplay?: string;
   format?: string;
+  destination?: string;
+  driveFileId?: string;
+  driveWebViewLink?: string;
+  driveFolderUrl?: string;
   totalRecords?: number;
+  collectionsCount?: number;
   filesIncluded?: number;
+  filesMissing?: number;
   byName?: string;
   fileName?: string;
 }
@@ -56,6 +71,13 @@ interface Props {
   consultationsCount?: number;
   admissionsCount?: number;
   expensesCount?: number;
+  doctorsCount?: number;
+  wardsCount?: number;
+  labTestsCount?: number;
+  closingsCount?: number;
+  relievingNotesCount?: number;
+  stockLogsCount?: number;
+  notificationsCount?: number;
   onImportPatients: (rows: Record<string, unknown>[]) => Promise<void>;
   onImportMedicines: (rows: Record<string, unknown>[]) => Promise<void>;
   onImportDistributors?: (rows: Record<string, unknown>[]) => Promise<void>;
@@ -65,6 +87,8 @@ interface Props {
   ) => Promise<{ deletedTotal: number; details: Record<string, number> }>;
   onBackupDone?: () => Promise<void>;
   onRestored?: () => Promise<void>;
+  driveConnected?: boolean;
+  onConnectDrive?: () => Promise<boolean>;
   onNotify?: (message: string) => void;
   onError?: (message: string) => void;
   canExport: boolean;
@@ -90,12 +114,21 @@ export function ImportExportView({
   consultationsCount = 0,
   admissionsCount = 0,
   expensesCount = 0,
+  doctorsCount = 0,
+  wardsCount = 0,
+  labTestsCount = 0,
+  closingsCount = 0,
+  relievingNotesCount = 0,
+  stockLogsCount = 0,
+  notificationsCount = 0,
   onImportPatients,
   onImportMedicines,
   onImportDistributors,
   onClearPatientAndBillingData,
   onBackupDone,
   onRestored,
+  driveConnected = false,
+  onConnectDrive,
   onNotify,
   onError,
   canExport,
@@ -118,27 +151,103 @@ export function ImportExportView({
   const [restoreProgress, setRestoreProgress] = useState('');
   const [restoreResult, setRestoreResult] = useState<RestoreSummary | null>(null);
 
-  // Clear patient & billing data state
+  // Google Drive saved backups browser state
+  const [driveBackups, setDriveBackups] = useState<DriveBackupEntry[]>([]);
+  const [driveFolderUrl, setDriveFolderUrl] = useState('');
+  const [loadingDriveBackups, setLoadingDriveBackups] = useState(false);
+  const [driveBackupsError, setDriveBackupsError] = useState('');
+  const [busyDriveFileId, setBusyDriveFileId] = useState<string | null>(null);
+  const [confirmDeleteDriveBackup, setConfirmDeleteDriveBackup] = useState<DriveBackupEntry | null>(null);
+
+  // Clear all data except Hospital Profile state
   const [wipeOpen, setWipeOpen] = useState(false);
-  const [includeExpenses, setIncludeExpenses] = useState(false);
   const [wipeConfirmText, setWipeConfirmText] = useState('');
   const [wiping, setWiping] = useState(false);
   const [wipeProgress, setWipeProgress] = useState('');
 
   const backedUpToday = lastBackup?.dateStr === todayStr();
+  const driveDocsCount = documents.filter((d) => isDriveStorageRef(d.storageRef)).length;
+  const formatIsoLocal = (iso?: string) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso.replace('T', ' ').slice(0, 19);
+    return d.toLocaleString('en-IN', {
+      year: 'numeric',
+      month: 'short',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+    });
+  };
 
-  const handleFullBackup = async (kind: 'zip' | 'json') => {
-    setBackupBusy(true);
-    setBackupProgress('Preparing full snapshot...');
+  const loadDriveBackupsList = React.useCallback(async () => {
+    if (!driveConnected) return;
+    setLoadingDriveBackups(true);
+    setDriveBackupsError('');
     try {
-      if (kind === 'zip') {
-        const { payload, filesIncluded } = await downloadFullBackupZip(
+      const res = await listDriveBackups();
+      setDriveBackups(res.files);
+      setDriveFolderUrl(res.folderUrl);
+    } catch (err) {
+      setDriveBackupsError(err instanceof Error ? err.message : 'Unable to load backups from Google Drive.');
+    } finally {
+      setLoadingDriveBackups(false);
+    }
+  }, [driveConnected]);
+
+  React.useEffect(() => {
+    if (driveConnected && isAdmin) {
+      loadDriveBackupsList();
+    } else {
+      setDriveBackups([]);
+    }
+  }, [driveConnected, isAdmin, loadDriveBackupsList]);
+
+  const handleFullBackup = async (kind: 'zip' | 'json' | 'drive') => {
+    if (kind === 'drive' && !driveConnected && onConnectDrive) {
+      const ok = await onConnectDrive();
+      if (!ok) return;
+    }
+    setBackupBusy(true);
+    setBackupProgress(kind === 'drive' ? 'Preparing full backup for Google Drive...' : 'Preparing complete snapshot...');
+    try {
+      if (kind === 'drive') {
+        const res = await saveFullBackupToDrive(
           currentStaffName,
           currentStaffEmail,
           isAdmin,
           setBackupProgress
         );
-        onNotify?.(`Daily backup saved: ${payload.totalRecords} record(s) and ${filesIncluded} document file(s).`);
+        const colCount = Object.keys(res.payload.collections).length;
+        if (res.filesMissing > 0) {
+          onNotify?.(
+            `Saved to Google Drive (${res.fileName}): ${res.payload.totalRecords} records (${colCount} modules) + ${res.filesIncluded} files. ${res.filesMissing} local-only file(s) were not on this device.`
+          );
+        } else {
+          onNotify?.(
+            `Saved complete backup to Google Drive: ${res.payload.totalRecords} records across ${colCount} modules and ${res.filesIncluded} file(s).`
+          );
+        }
+        await loadDriveBackupsList();
+      } else if (kind === 'zip') {
+        const { payload, filesIncluded, filesMissing, fileName: savedName } = await downloadFullBackupZip(
+          currentStaffName,
+          currentStaffEmail,
+          isAdmin,
+          setBackupProgress
+        );
+        const colCount = Object.keys(payload.collections).length;
+        if (filesMissing > 0) {
+          onNotify?.(
+            `Saved ${savedName}: ${payload.totalRecords} records (${colCount} modules) + ${filesIncluded} files. ${filesMissing} file(s) not bundled (connect Google Drive or backup from uploading device).`
+          );
+        } else {
+          onNotify?.(
+            `Complete backup saved: ${payload.totalRecords} records across ${colCount} modules and ${filesIncluded} file(s).`
+          );
+        }
       } else {
         const payload = await downloadFullBackupJson(
           currentStaffName,
@@ -146,7 +255,9 @@ export function ImportExportView({
           isAdmin,
           setBackupProgress
         );
-        onNotify?.(`Full JSON backup saved: ${payload.totalRecords} record(s) across all modules.`);
+        onNotify?.(
+          `Full JSON backup saved: ${payload.totalRecords} records across ${Object.keys(payload.collections).length} modules.`
+        );
       }
       await onBackupDone?.();
     } catch (err) {
@@ -154,6 +265,42 @@ export function ImportExportView({
     } finally {
       setBackupBusy(false);
       setBackupProgress('');
+    }
+  };
+
+  const handleDownloadDriveBackup = async (entry: DriveBackupEntry) => {
+    setBusyDriveFileId(entry.id);
+    try {
+      const blob = await downloadFileFromDrive(entry.id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = entry.name;
+      a.click();
+      URL.revokeObjectURL(url);
+      onNotify?.(`Downloaded "${entry.name}" from Google Drive.`);
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'Failed to download backup from Google Drive.');
+    } finally {
+      setBusyDriveFileId(null);
+    }
+  };
+
+  const handleLoadDriveBackupForRestore = async (entry: DriveBackupEntry) => {
+    setBusyDriveFileId(entry.id);
+    setRestoreResult(null);
+    setConfirmOverwrite(false);
+    try {
+      const blob = await downloadFileFromDrive(entry.id);
+      const file = new File([blob], entry.name, { type: 'application/zip' });
+      const parsed = await parseBackupFile(file);
+      setParsedBackup(parsed);
+      setRestoreMode('merge');
+      onNotify?.(`Loaded "${entry.name}" from Google Drive — review counts below and confirm restore.`);
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'Could not open backup archive from Google Drive.');
+    } finally {
+      setBusyDriveFileId(null);
     }
   };
 
@@ -196,13 +343,12 @@ export function ImportExportView({
   const handleConfirmWipe = async () => {
     if (!onClearPatientAndBillingData || wipeConfirmText.trim() !== 'DELETE') return;
     setWiping(true);
-    setWipeProgress('Starting deletion...');
+    setWipeProgress('Starting complete data wipe...');
     try {
-      const result = await onClearPatientAndBillingData({ includeExpenses }, setWipeProgress);
+      const result = await onClearPatientAndBillingData({ includeExpenses: true }, setWipeProgress);
       setWipeOpen(false);
       setWipeConfirmText('');
-      setIncludeExpenses(false);
-      onNotify?.(`Deleted ${result.deletedTotal} patient & billing record(s). Master data was preserved.`);
+      onNotify?.(`Deleted ${result.deletedTotal} record(s) across all modules. Only Hospital Profile details remain intact.`);
     } catch (err) {
       onError?.(err instanceof Error ? err.message : 'Failed to delete records.');
     } finally {
@@ -223,10 +369,21 @@ export function ImportExportView({
 
   const downloadTemplate = (kind: 'patients' | 'medicines' | 'distributors') => {
     if (kind === 'patients') {
+      const headers = ['Full Name', 'Gender', 'DOB', 'Age', 'Mobile / WhatsApp', 'Address', 'Case Of', 'Blood Group'];
       exportSheet(
         'Template_patients',
-        [{ fullName: 'Sample Patient', gender: 'Male', age: 35, phone: '+91 98000 00000', email: 'sample@example.com', bloodGroup: 'O+', city: 'Bengaluru', allergies: 'None' }],
-        'xlsx'
+        [{
+          'Full Name': 'Ramesh Kumar',
+          'Gender': 'Male',
+          'DOB': '1984-05-14',
+          'Age': 42,
+          'Mobile / WhatsApp': '+91 98000 11223',
+          'Address': '14 Temple Road, Bengaluru',
+          'Case Of': 'Suresh Kumar',
+          'Blood Group': 'O+',
+        }],
+        'xlsx',
+        headers
       );
       return;
     }
@@ -320,8 +477,33 @@ export function ImportExportView({
       const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws);
       setPreviewRows(rows);
       if (importType === 'patients') {
-        const phones = new Set(patients.map((p) => p.phone.replace(/\D/g, '')));
-        setDuplicates(rows.filter((r) => phones.has(String(r.phone ?? r.Phone ?? r.Mobile ?? '').replace(/\D/g, ''))).length);
+        const namePhones = new Set(
+          patients.map((p) => `${p.fullName.trim().toLowerCase()}|${p.phone.replace(/\D/g, '')}`)
+        );
+        const codes = new Set(patients.map((p) => (p.patientCode || '').trim().toUpperCase()).filter(Boolean));
+        const uhids = new Set(patients.map((p) => (p.uhid || '').trim().toUpperCase()).filter(Boolean));
+        setDuplicates(
+          rows.filter((r) => {
+            const name = String(r.fullName ?? r['Full Name'] ?? r['Patient Name'] ?? r.name ?? r.Name ?? '').trim().toLowerCase();
+            const phoneDigits = String(
+              r['Mobile / WhatsApp'] ??
+                r['mobile / whatsapp'] ??
+                r['Mobile / WhatsApp Number'] ??
+                r.phone ??
+                r.Phone ??
+                r.Mobile ??
+                r['Mobile Number'] ??
+                ''
+            ).replace(/\D/g, '');
+            const code = String(r.patientCode ?? r['Patient ID'] ?? r['Patient Code'] ?? '').trim().toUpperCase();
+            const uhid = String(r.uhid ?? r.UHID ?? '').trim().toUpperCase();
+            return (
+              (name && phoneDigits && namePhones.has(`${name}|${phoneDigits}`)) ||
+              (code && codes.has(code)) ||
+              (uhid && uhids.has(uhid))
+            );
+          }).length
+        );
       } else if (importType === 'medicines') {
         const names = new Set(medicines.map((m) => m.name.trim().toLowerCase()));
         setDuplicates(
@@ -371,8 +553,45 @@ export function ImportExportView({
     }
   };
 
-  const datasets = [
-    { key: 'Patients', count: patients.length, rows: patients as unknown as Record<string, unknown>[] },
+  const patientExportHeaders = [
+    'Patient ID',
+    'UHID',
+    'Full Name',
+    'Gender',
+    'DOB',
+    'Age',
+    'Mobile / WhatsApp',
+    'Address',
+    'Case Of',
+    'Blood Group',
+    'Registration Date',
+    'Status',
+  ];
+
+  const datasets: { key: string; count: number; rows: Record<string, unknown>[]; header?: string[] }[] = [
+    {
+      key: 'Patients',
+      count: patients.length,
+      header: patientExportHeaders,
+      rows: patients.map((p) => {
+        const derivedAge = p.age ?? calcAgeFromDob(p.dob);
+        const derivedDob = p.dob || (derivedAge !== undefined ? calcDobFromAge(derivedAge) : '');
+        return {
+          'Patient ID': p.patientCode,
+          'UHID': p.uhid,
+          'Full Name': p.fullName,
+          'Gender': p.gender,
+          'DOB': derivedDob,
+          'Age': derivedAge ?? '',
+          'Mobile / WhatsApp': p.phone || p.whatsapp || '',
+          'Address': p.address || '',
+          'Case Of': p.guardianName || '',
+          'Blood Group': p.bloodGroup || '',
+          'Registration Date': p.registrationDate || '',
+          'Status': p.status,
+        };
+      }) as Record<string, unknown>[],
+    },
     { key: 'Appointments', count: appointments.length, rows: appointments as unknown as Record<string, unknown>[] },
     { key: 'Prescriptions', count: prescriptions.length, rows: prescriptions as unknown as Record<string, unknown>[] },
     { key: 'MedicineInventory', count: medicines.length, rows: medicines as unknown as Record<string, unknown>[] },
@@ -398,7 +617,7 @@ export function ImportExportView({
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <HardDriveDownload className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
-                <h3 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">Full Daily Close Backup &amp; Recovery</h3>
+                <h3 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">Complete Full Backup &amp; One-File Recovery</h3>
                 <span className="text-[#CBD5E1] dark:text-[#475569]">·</span>
                 {backedUpToday ? (
                   <span className="inline-flex items-center gap-1 text-xs font-medium text-[#15803D] dark:text-[#4ADE80]">
@@ -411,15 +630,45 @@ export function ImportExportView({
                 )}
               </div>
               <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                Saves every hospital record (patients, doctors, appointments, OPD/IPD, prescriptions, pharmacy, distributors, diagnostics, billing, staff, roles, stock logs, settings, and documents) into a single recovery file.
+                Includes 100% of every record up to this exact date &amp; time across all {BACKUP_COLLECTIONS.length} modules (patients, doctors, appointments, OPD/IPD, wards, prescriptions, pharmacy, distributors, purchases, sales, labs, billing, expenses, counter closings, handover notes, staff, roles, invites, stock logs, notifications, audit logs, hospital profile/settings, local preferences, and all uploaded medical files) in one <code>.zip</code> file.
               </p>
-              {lastBackup?.dateStr && (
-                <p className="text-[11px] font-mono text-[#64748B] dark:text-[#94A3B8] tabular-nums">
-                  Last backup: {lastBackup.iso ? lastBackup.iso.replace('T', ' ').slice(0, 16) : lastBackup.dateStr}
-                  {lastBackup.format ? ` · ${lastBackup.format}` : ''}
-                  {typeof lastBackup.totalRecords === 'number' ? ` · ${lastBackup.totalRecords} records` : ''}
-                  {lastBackup.byName ? ` · by ${lastBackup.byName}` : ''}
-                </p>
+              {lastBackup?.dateStr ? (
+                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono text-[#0F172A] dark:text-[#E2E8F0] tabular-nums bg-[#F8FAFC] dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-[#1E293B] rounded-lg px-3 py-2">
+                  <span className="inline-flex items-center gap-1.5 font-sans font-semibold text-[#0F766E] dark:text-[#2DD4BF]">
+                    <Clock className="w-3.5 h-3.5" /> Last Update:
+                  </span>
+                  <span>{lastBackup.localDisplay || formatIsoLocal(lastBackup.iso) || lastBackup.dateStr}</span>
+                  {lastBackup.destination && (
+                    <span className={lastBackup.destination === 'Google Drive' ? 'text-[#15803D] dark:text-[#4ADE80] font-sans font-medium' : 'text-[#475569] dark:text-[#CBD5E1] font-sans'}>
+                      · {lastBackup.destination}
+                    </span>
+                  )}
+                  {typeof lastBackup.totalRecords === 'number' && (
+                    <span className="text-[#475569] dark:text-[#CBD5E1]">
+                      · {lastBackup.totalRecords} records{typeof lastBackup.collectionsCount === 'number' ? ` (${lastBackup.collectionsCount} modules)` : ''}
+                    </span>
+                  )}
+                  {typeof lastBackup.filesIncluded === 'number' && (
+                    <span className="text-[#475569] dark:text-[#CBD5E1]">· {lastBackup.filesIncluded} files</span>
+                  )}
+                  {lastBackup.byName && (
+                    <span className="text-[#64748B] dark:text-[#94A3B8] font-sans">· by {lastBackup.byName}</span>
+                  )}
+                  {(lastBackup.driveWebViewLink || lastBackup.driveFolderUrl) && (
+                    <a
+                      href={lastBackup.driveWebViewLink || lastBackup.driveFolderUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[#0F766E] dark:text-[#2DD4BF] hover:underline font-sans font-medium ml-auto"
+                    >
+                      Open in Drive <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              ) : (
+                <div className="mt-2 inline-flex items-center gap-1.5 text-xs text-[#B45309] dark:text-[#FBBF24]">
+                  <Clock className="w-3.5 h-3.5" /> No full backup recorded yet — save one now to Google Drive or your computer.
+                </div>
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -429,22 +678,161 @@ export function ImportExportView({
                 className={btnSecondaryCls}
               >
                 <Download className="w-4 h-4" />
-                {backupBusy ? 'Preparing...' : 'Quick Backup (.json)'}
+                {backupBusy ? 'Preparing...' : 'Data Only (.json)'}
               </button>
               <button
                 disabled={backupBusy || restoring}
                 onClick={() => handleFullBackup('zip')}
-                className={btnPrimaryCls}
+                className={btnSecondaryCls}
               >
                 <Archive className="w-4 h-4" />
-                {backupBusy ? 'Building File...' : 'Download Full Backup (.zip)'}
+                {backupBusy ? 'Building...' : 'Download (.zip)'}
+              </button>
+              <button
+                disabled={backupBusy || restoring}
+                onClick={() => handleFullBackup('drive')}
+                className={btnPrimaryCls}
+              >
+                <Cloud className="w-4 h-4" />
+                {backupBusy ? 'Saving to Drive...' : 'Save Backup to Drive'}
               </button>
             </div>
           </div>
 
+          {driveDocsCount > 0 && !driveConnected && onConnectDrive && (
+            <div className="px-5 py-3 bg-[#FFFBEB] dark:bg-[#451A03]/60 border-b border-[#FDE68A] dark:border-[#92400E] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+              <span className="text-[#92400E] dark:text-[#FDE68A]">
+                {driveDocsCount} document file(s) are stored in Google Drive. Connect Google Drive first so they are also bundled inside this single backup <code>.zip</code>.
+              </span>
+              <button
+                type="button"
+                onClick={() => onConnectDrive()}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg cursor-pointer shrink-0"
+              >
+                <Cloud className="w-3.5 h-3.5" /> Connect Google Drive
+              </button>
+            </div>
+          )}
+
           {backupProgress && (
             <div className="px-5 py-2.5 bg-[#F8FAFC] dark:bg-[#0F172A] border-b border-[#E2E8F0] dark:border-[#1E293B] text-xs font-mono text-[#0F766E] dark:text-[#2DD4BF]">
               {backupProgress}
+            </div>
+          )}
+
+          {/* Google Drive Saved Backups Browser */}
+          {isAdmin && (
+            <div className="px-5 py-4 border-b border-[#E2E8F0] dark:border-[#1E293B] space-y-3 bg-[#F8FAFC]/60 dark:bg-[#0F172A]/40">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] flex items-center gap-1.5">
+                    <Cloud className="w-3.5 h-3.5 text-[#0F766E] dark:text-[#2DD4BF]" /> Google Drive Saved Backups
+                  </h4>
+                  <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] mt-0.5">
+                    Folder: <strong>{DRIVE_BACKUP_FOLDER_NAME}</strong> — download or recover directly from any computer.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {(driveFolderUrl || lastBackup?.driveFolderUrl) && (
+                    <a
+                      href={driveFolderUrl || lastBackup?.driveFolderUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={btnGhostCls}
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" /> Open Drive Folder
+                    </a>
+                  )}
+                  {driveConnected ? (
+                    <button
+                      type="button"
+                      disabled={loadingDriveBackups}
+                      onClick={loadDriveBackupsList}
+                      className={btnSecondaryCls}
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${loadingDriveBackups ? 'animate-spin' : ''}`} />
+                      Refresh
+                    </button>
+                  ) : onConnectDrive ? (
+                    <button
+                      type="button"
+                      onClick={() => onConnectDrive()}
+                      className={btnSecondaryCls}
+                    >
+                      <Cloud className="w-3.5 h-3.5" /> Access Google Drive
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              {driveConnected && (
+                <>
+                  {driveBackupsError && (
+                    <p className="text-xs text-[#B91C1C] dark:text-[#F87171]">{driveBackupsError}</p>
+                  )}
+                  {loadingDriveBackups && driveBackups.length === 0 ? (
+                    <p className="text-xs text-[#64748B] dark:text-[#94A3B8] py-2">Loading saved backups from Google Drive...</p>
+                  ) : driveBackups.length === 0 ? (
+                    <p className="text-xs text-[#64748B] dark:text-[#94A3B8] py-2">
+                      No backups saved to Google Drive yet. Click <strong>Save Backup to Drive</strong> above to store your first recovery file.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-[#E2E8F0] dark:divide-[#1E293B] border border-[#E2E8F0] dark:border-[#1E293B] rounded-lg bg-white dark:bg-[#111827] overflow-hidden">
+                      {driveBackups.map((entry) => {
+                        const busy = busyDriveFileId === entry.id;
+                        return (
+                          <div key={entry.id} className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-[#0F172A] dark:text-[#F1F5F9] truncate">{entry.name}</div>
+                              <div className="font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8] tabular-nums">
+                                {formatIsoLocal(entry.modifiedTime) || 'Saved in Drive'} · {formatBytes(entry.size || 0)}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                              <button
+                                type="button"
+                                disabled={busy || restoring}
+                                onClick={() => handleDownloadDriveBackup(entry)}
+                                className={btnGhostCls}
+                              >
+                                <Download className="w-3.5 h-3.5" /> {busy ? 'Loading...' : 'Download'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy || restoring}
+                                onClick={() => handleLoadDriveBackupForRestore(entry)}
+                                className={btnGhostCls}
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" /> Recover
+                              </button>
+                              {entry.webViewLink && (
+                                <a
+                                  href={entry.webViewLink}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className={btnGhostCls}
+                                  title="Open file in Google Drive"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" /> Drive
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                disabled={busy || restoring}
+                                onClick={() => setConfirmDeleteDriveBackup(entry)}
+                                className="p-1.5 text-[#DC2626] dark:text-[#F87171] hover:bg-red-50 dark:hover:bg-[#DC2626]/20 rounded cursor-pointer"
+                                aria-label={`Delete ${entry.name} from Google Drive`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           )}
 
@@ -471,7 +859,7 @@ export function ImportExportView({
                     <div>
                       <div className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">{parsedBackup.fileName}</div>
                       <div className="text-[#64748B] dark:text-[#94A3B8] font-mono tabular-nums mt-0.5">
-                        Taken {parsedBackup.payload.createdAtIso.replace('T', ' ').slice(0, 16)} · {parsedBackup.payload.totalRecords} total record(s)
+                        Taken {parsedBackup.payload.createdAtLocal || formatIsoLocal(parsedBackup.payload.createdAtIso)} · {parsedBackup.payload.totalRecords} total record(s)
                         {parsedBackup.zipFiles ? ` · ${Object.keys(parsedBackup.zipFiles).length} embedded file(s)` : ''}
                         {parsedBackup.payload.createdByName ? ` · by ${parsedBackup.payload.createdByName}` : ''}
                       </div>
@@ -566,13 +954,13 @@ export function ImportExportView({
           <div className="space-y-1">
             <div className="flex items-center gap-2">
               <Trash2 className="w-4 h-4 text-[#DC2626] dark:text-[#F87171]" />
-              <h3 className="text-sm font-semibold text-[#991B1B] dark:text-[#FCA5A5]">Clear All Patient &amp; Billing Data</h3>
+              <h3 className="text-sm font-semibold text-[#991B1B] dark:text-[#FCA5A5]">Clear All Patient, Billing &amp; Distributor Data (Full Reset)</h3>
             </div>
             <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-              Permanently deletes patients, appointments, OPD consultations, prescriptions, IPD admissions, lab orders/reports, documents, invoices, and pharmacy sales. Doctors, Lab Test Master, Medicine Inventory, Distributors, Staff, Roles, and Hospital Profile remain untouched.
+              Permanently deletes ALL hospital data — patients, doctors, appointments, OPD/IPD, wards, prescriptions, lab tests &amp; reports, medicines &amp; stock logs, distributors &amp; purchases, pharmacy sales, invoices, all expenses &amp; vouchers, counter closings, handover notes, notifications, documents, and extra staff accounts. <strong>Only Hospital Profile details remain untouched.</strong>
             </p>
             <p className="text-[11px] font-mono text-[#64748B] dark:text-[#94A3B8] tabular-nums">
-              {patients.length} patients · {appointments.length} appointments · {consultationsCount} OPD · {prescriptions.length} Rx · {admissionsCount} IPD · {labOrders.length} lab orders · {invoices.length} invoices · {pharmacySales.length} pharmacy sales · {documents.length} docs
+              {patients.length} patients · {doctorsCount} doctors · {appointments.length} appointments · {consultationsCount} OPD · {prescriptions.length} Rx · {admissionsCount} IPD · {wardsCount} beds · {labTestsCount} tests · {labOrders.length} lab orders · {medicines.length} medicines · {invoices.length} invoices · {pharmacySales.length} sales · {distributors.length} distributors · {pharmacyPurchases.length} purchases · {expensesCount} expenses · {closingsCount} closings · {documents.length} docs
             </p>
           </div>
           <button
@@ -580,12 +968,11 @@ export function ImportExportView({
             disabled={wiping || backupBusy || restoring}
             onClick={() => {
               setWipeConfirmText('');
-              setIncludeExpenses(false);
               setWipeOpen(true);
             }}
             className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-50 rounded-lg cursor-pointer shrink-0 transition-colors"
           >
-            <Trash2 className="w-3.5 h-3.5" /> Delete Patient &amp; Billing Data
+            <Trash2 className="w-3.5 h-3.5" /> Delete All Data (Keep Hospital Profile)
           </button>
         </div>
       )}
@@ -606,10 +993,10 @@ export function ImportExportView({
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <button onClick={() => exportSheet(ds.key, ds.rows, 'csv')} className={btnSecondaryCls}>
+                  <button onClick={() => exportSheet(ds.key, ds.rows, 'csv', ds.header)} className={btnSecondaryCls}>
                     <Download className="w-3.5 h-3.5" /> CSV
                   </button>
-                  <button onClick={() => exportSheet(ds.key, ds.rows, 'xlsx')} className={btnPrimaryCls}>
+                  <button onClick={() => exportSheet(ds.key, ds.rows, 'xlsx', ds.header)} className={btnPrimaryCls}>
                     <Download className="w-3.5 h-3.5" /> Excel (.xlsx)
                   </button>
                 </div>
@@ -722,28 +1109,40 @@ export function ImportExportView({
         <Modal
           open={wipeOpen}
           onClose={() => !wiping && setWipeOpen(false)}
-          title="Delete All Patient & Billing Data"
+          title="Delete All Data (Keep Only Hospital Profile)"
           maxWidth="max-w-lg"
         >
           <div className="space-y-4">
             <div className="p-3 rounded-lg bg-red-50 dark:bg-[#DC2626]/15 border border-red-200 dark:border-[#DC2626]/45 text-xs text-[#991B1B] dark:text-[#FCA5A5] space-y-1">
               <div className="font-semibold flex items-center gap-1.5">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" /> This action permanently deletes live records.
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" /> This action permanently deletes EVERY record across the entire hospital system.
               </div>
               <p>Consider downloading a Full Backup above first if you might need to recover anything later.</p>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="grid grid-cols-2 gap-2 text-xs max-h-60 overflow-y-auto pr-1">
               {[
                 ['Patients', patients.length],
+                ['Doctors', doctorsCount],
                 ['Appointments', appointments.length],
                 ['OPD Consultations', consultationsCount],
                 ['Prescriptions', prescriptions.length],
                 ['IPD Admissions', admissionsCount],
+                ['Wards & Beds', wardsCount],
+                ['Lab Tests Master', labTestsCount],
                 ['Lab Orders & Reports', labOrders.length],
+                ['Medicine Inventory', medicines.length],
+                ['Stock Audit Logs', stockLogsCount],
                 ['Patient Documents', documents.length],
                 ['Billing & Invoices', invoices.length],
                 ['Pharmacy Sales', pharmacySales.length],
+                ['Distributors', distributors.length],
+                ['Distributor Purchases', pharmacyPurchases.length],
+                ['Expenses & Vouchers', expensesCount],
+                ['Counter Closings', closingsCount],
+                ['Handover Notes', relievingNotesCount],
+                ['Alerts & Notifications', notificationsCount],
+                ['Extra Staff Profiles', Math.max(0, staffList.length - 1)],
               ].map(([label, count]) => (
                 <div key={String(label)} className="border border-[#E2E8F0] dark:border-[#1E293B] rounded-md px-3 py-2 flex items-center justify-between gap-2 bg-[#F8FAFC] dark:bg-[#0F172A]">
                   <span className="text-[#475569] dark:text-[#CBD5E1] truncate">{label}</span>
@@ -752,22 +1151,8 @@ export function ImportExportView({
               ))}
             </div>
 
-            <label className="flex items-start gap-2.5 p-3 rounded-lg border border-[#E2E8F0] dark:border-[#1E293B] bg-white dark:bg-[#111827] text-xs cursor-pointer">
-              <input
-                type="checkbox"
-                checked={includeExpenses}
-                onChange={(e) => setIncludeExpenses(e.target.checked)}
-                disabled={wiping}
-                className="mt-0.5"
-              />
-              <div>
-                <div className="font-medium text-[#0F172A] dark:text-[#F1F5F9]">Also delete Hospital Expenses &amp; Vouchers ({expensesCount})</div>
-                <p className="text-[#64748B] dark:text-[#94A3B8] mt-0.5">Leave unchecked to keep petty cash and distributor payment vouchers.</p>
-              </div>
-            </label>
-
             <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8] border-t border-[#E2E8F0] dark:border-[#1E293B] pt-3">
-              <strong>Kept safe:</strong> Doctors, Staff &amp; Roles, Lab Test Master &amp; Packages, Medicine Inventory, Distributors, Pharmacy Purchases, Hospital Profile, and immutable Audit/Stock Logs. Occupied IPD beds will be reset to Available.
+              <strong>Kept safe:</strong> Hospital Profile details (name, logo, address, letterhead &amp; tax settings), your signed-in Admin login, and immutable system compliance audit logs.
             </div>
 
             <div className="space-y-1.5">
@@ -811,6 +1196,34 @@ export function ImportExportView({
           </div>
         </Modal>
       )}
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteDriveBackup)}
+        title="Delete Google Drive backup?"
+        message={
+          confirmDeleteDriveBackup
+            ? `Permanently delete "${confirmDeleteDriveBackup.name}" from your Google Drive folder (${DRIVE_BACKUP_FOLDER_NAME})? This cannot be undone.`
+            : ''
+        }
+        confirmLabel="Delete from Drive"
+        danger
+        onCancel={() => setConfirmDeleteDriveBackup(null)}
+        onConfirm={async () => {
+          const target = confirmDeleteDriveBackup;
+          setConfirmDeleteDriveBackup(null);
+          if (!target) return;
+          setBusyDriveFileId(target.id);
+          try {
+            await deleteFileFromDrive(target.id);
+            setDriveBackups((prev) => prev.filter((f) => f.id !== target.id));
+            onNotify?.(`Deleted "${target.name}" from Google Drive.`);
+          } catch (err) {
+            onError?.(err instanceof Error ? err.message : 'Failed to delete backup from Google Drive.');
+          } finally {
+            setBusyDriveFileId(null);
+          }
+        }}
+      />
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import React from 'react';
 import { formatCurrency, inputCls } from './Primitives';
 
-export type DueSingleMode = 'Cash' | 'UPI' | 'Card' | 'Bank Transfer';
+export type DueSingleMode = 'Cash' | 'PhonePe' | 'DMK Account';
 export type DueModeChoice = DueSingleMode | 'Split';
 
 export interface DueSplitEntry {
@@ -19,13 +19,12 @@ export interface DueCollectionState {
   amount: string;
   split: {
     cash: string;
-    upi: string;
-    card: string;
-    bank: string;
+    phonepe: string;
+    dmk: string;
   };
 }
 
-export const EMPTY_DUE_SPLIT = { cash: '', upi: '', card: '', bank: '' };
+export const EMPTY_DUE_SPLIT = { cash: '', phonepe: '', dmk: '' };
 
 export function createInitialDueCollectionState(due: number, mode: DueModeChoice = 'Cash'): DueCollectionState {
   const cleanDue = Math.max(0, Number(due) || 0);
@@ -55,13 +54,11 @@ export function resolveDueCollection(totalDue: number, state: DueCollectionState
   if (state.mode === 'Split') {
     const entries: DueSplitResolvedEntry[] = [];
     const cash = posNum(state.split.cash);
-    const upi = posNum(state.split.upi);
-    const card = posNum(state.split.card);
-    const bank = posNum(state.split.bank);
+    const phonepe = posNum(state.split.phonepe);
+    const dmk = posNum(state.split.dmk);
     if (cash > 0) entries.push({ mode: 'Cash', amount: Number(cash.toFixed(2)) });
-    if (upi > 0) entries.push({ mode: 'UPI', amount: Number(upi.toFixed(2)) });
-    if (card > 0) entries.push({ mode: 'Card', amount: Number(card.toFixed(2)) });
-    if (bank > 0) entries.push({ mode: 'Bank Transfer', amount: Number(bank.toFixed(2)) });
+    if (phonepe > 0) entries.push({ mode: 'PhonePe', amount: Number(phonepe.toFixed(2)) });
+    if (dmk > 0) entries.push({ mode: 'DMK Account', amount: Number(dmk.toFixed(2)) });
 
     const sum = Number(entries.reduce((s, e) => s + e.amount, 0).toFixed(2));
     const isOver = sum > target + 0.01;
@@ -95,9 +92,8 @@ export function resolveDueCollection(totalDue: number, state: DueCollectionState
 
 const DUE_MODES: Array<{ value: DueModeChoice; label: string }> = [
   { value: 'Cash', label: 'Cash' },
-  { value: 'UPI', label: 'UPI' },
-  { value: 'Card', label: 'Card' },
-  { value: 'Bank Transfer', label: 'Bank' },
+  { value: 'PhonePe', label: 'PhonePe' },
+  { value: 'DMK Account', label: 'DMK Account' },
   { value: 'Split', label: 'Split' },
 ];
 
@@ -122,9 +118,8 @@ export function DueCollectionFields({
       const clamped = carryAmt > 0 && carryAmt <= target ? carryAmt : 0;
       const prefill = { ...EMPTY_DUE_SPLIT };
       if (clamped > 0 && clamped < target) {
-        if (state.mode === 'UPI') prefill.upi = String(clamped);
-        else if (state.mode === 'Card') prefill.card = String(clamped);
-        else if (state.mode === 'Bank Transfer') prefill.bank = String(clamped);
+        if (state.mode === 'PhonePe') prefill.phonepe = String(clamped);
+        else if (state.mode === 'DMK Account') prefill.dmk = String(clamped);
         else prefill.cash = String(clamped);
       }
       onChange({ ...state, mode: 'Split', split: prefill });
@@ -189,7 +184,7 @@ export function DueCollectionFields({
         </div>
       </div>
 
-      <div className="grid grid-cols-5 gap-1">
+      <div className="grid grid-cols-4 gap-1">
         {DUE_MODES.map((m) => (
           <button
             key={m.value}
@@ -214,13 +209,12 @@ export function DueCollectionFields({
               Due: {formatCurrency(target)}
             </span>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             {(
               [
                 ['cash', 'Cash'],
-                ['upi', 'UPI'],
-                ['card', 'Card'],
-                ['bank', 'Bank'],
+                ['phonepe', 'PhonePe'],
+                ['dmk', 'DMK Account'],
               ] as const
             ).map(([key, label]) => (
               <label key={key} className="block">

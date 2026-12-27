@@ -13,6 +13,9 @@ import {
   Clock,
   ShieldAlert,
   UserPlus,
+  Cloud,
+  CloudOff,
+  RefreshCw,
 } from 'lucide-react';
 import {
   Admission,
@@ -25,6 +28,7 @@ import {
   PharmacySale,
   Prescription,
 } from '../lib/types';
+import { calcAgeFromDob, calcDobFromAge } from '../lib/firebase';
 import {
   ResponsiveContainer,
   LineChart,
@@ -43,7 +47,7 @@ import {
   printCombinedLabReportPdf,
   printLabReportPdf,
 } from '../lib/pdf';
-import { getFileBlob } from '../lib/docVault';
+import { fetchFileBlobWithStatus, isDriveStorageRef } from '../lib/docVault';
 import {
   StatusText,
   btnPrimaryCls,
@@ -51,6 +55,7 @@ import {
   btnGhostCls,
   formatCurrency,
   Modal,
+  ConfirmDialog,
   Field,
   inputCls,
 } from './ui/Primitives';
@@ -85,6 +90,9 @@ interface Props {
   onOrderLab: (patient: Patient) => void;
   onUploadDocument: (patient: Patient, files: FileList, category: string) => void;
   onDeleteDocument: (doc: HospitalDocument) => void;
+  onSyncDocument?: (doc: HospitalDocument) => Promise<void>;
+  driveConnected?: boolean;
+  onConnectDrive?: () => Promise<boolean>;
   onAddFamilyMember?: (data: Partial<Patient>) => Promise<string>;
   onSelectPatient?: (patientId: string) => void;
   canDeleteDoc: boolean;
@@ -121,6 +129,9 @@ export function PatientDashboard({
   onOrderLab,
   onUploadDocument,
   onDeleteDocument,
+  onSyncDocument,
+  driveConnected = false,
+  onConnectDrive,
   onAddFamilyMember,
   onSelectPatient,
   canDeleteDoc,
@@ -129,7 +140,8 @@ export function PatientDashboard({
   const { isDark } = useTheme();
   const [tab, setTab] = useState<TabKey>('info');
   const [docCategory, setDocCategory] = useState('Previous Medical Reports');
-  const [previewDoc, setPreviewDoc] = useState<{ name: string; url: string; type: string } | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<{ name: string; url: string; type: string; message?: string; needsAuth?: boolean } | null>(null);
+  const [confirmDeleteDoc, setConfirmDeleteDoc] = useState<HospitalDocument | null>(null);
   const [familyModalOpen, setFamilyModalOpen] = useState(false);
   const [familySaving, setFamilySaving] = useState(false);
   const [familyError, setFamilyError] = useState('');
@@ -172,21 +184,21 @@ export function PatientDashboard({
     setFamilySaving(true);
     setFamilyError('');
     try {
-      const parsedAge = familyForm.age.trim() ? Number(familyForm.age) : undefined;
+      const parsedAge = familyForm.age.trim() ? Number(familyForm.age) : NaN;
+      const cleanDob = familyForm.dob.trim() || (Number.isFinite(parsedAge) ? calcDobFromAge(parsedAge) : '');
+      const cleanAge = Number.isFinite(parsedAge)
+        ? Math.max(0, Math.min(130, Math.round(parsedAge)))
+        : calcAgeFromDob(cleanDob);
+      const cleanPhone = familyForm.phone.trim();
       const newId = await onAddFamilyMember({
         fullName: familyForm.fullName.trim(),
         gender: familyForm.gender,
-        ...(parsedAge !== undefined && Number.isFinite(parsedAge) ? { age: parsedAge } : {}),
-        ...(familyForm.dob ? { dob: familyForm.dob } : {}),
+        ...(cleanAge !== undefined ? { age: cleanAge } : {}),
+        ...(cleanDob ? { dob: cleanDob } : {}),
         ...(familyForm.bloodGroup.trim() ? { bloodGroup: familyForm.bloodGroup.trim() } : {}),
-        phone: familyForm.phone.trim(),
-        whatsapp: familyForm.whatsapp.trim() || familyForm.phone.trim(),
-        altPhone: patient.altPhone || '',
+        phone: cleanPhone,
+        whatsapp: cleanPhone,
         address: familyForm.address.trim(),
-        city: patient.city || '',
-        state: patient.state || '',
-        pinCode: patient.pinCode || '',
-        emergencyContact: patient.emergencyContact || patient.phone || '',
         guardianName: patient.fullName,
       });
       setFamilyModalOpen(false);
@@ -363,19 +375,34 @@ export function PatientDashboard({
   }, [pApts, pCons, pRx, pLabs, pSales, pInvs, pAdms, pDocs]);
 
   const handlePreviewDoc = async (docItem: HospitalDocument) => {
-    const blob = await getFileBlob(docItem.storageRef || docItem.id);
-    if (!blob) {
-      setPreviewDoc({ name: docItem.fileName, url: '', type: docItem.fileType });
+    const res = await fetchFileBlobWithStatus(docItem.storageRef || docItem.id);
+    if (!res.blob) {
+      setPreviewDoc({
+        name: docItem.fileName,
+        url: '',
+        type: docItem.fileType,
+        message: res.message,
+        needsAuth: res.reason === 'auth-required',
+      });
       return;
     }
-    const url = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(res.blob);
     setPreviewDoc({ name: docItem.fileName, url, type: docItem.fileType });
   };
 
   const handleDownloadDoc = async (docItem: HospitalDocument) => {
-    const blob = await getFileBlob(docItem.storageRef || docItem.id);
-    if (!blob) return;
-    const url = URL.createObjectURL(blob);
+    const res = await fetchFileBlobWithStatus(docItem.storageRef || docItem.id);
+    if (!res.blob) {
+      setPreviewDoc({
+        name: docItem.fileName,
+        url: '',
+        type: docItem.fileType,
+        message: res.message,
+        needsAuth: res.reason === 'auth-required',
+      });
+      return;
+    }
+    const url = URL.createObjectURL(res.blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = docItem.fileName;
@@ -505,7 +532,7 @@ export function PatientDashboard({
             <InfoRow label="Alternate Phone" value={patient.altPhone || '-'} />
             <InfoRow label="Address" value={[patient.address, patient.city, patient.state, patient.pinCode].filter(Boolean).join(', ') || '-'} />
             <InfoRow label="Emergency Contact" value={patient.emergencyContact || '-'} />
-            <InfoRow label="Guardian Name" value={patient.guardianName || '-'} />
+            <InfoRow label="Case Of (C/O)" value={patient.guardianName || '-'} />
             <InfoRow label="Registration Date" value={patient.registrationDate || '-'} mono />
           </div>
 
@@ -847,27 +874,55 @@ export function PatientDashboard({
                 />
               </label>
             </div>
-            <span className="text-xs text-[#64748B] dark:text-[#94A3B8]">Supports PDF, JPG, PNG, Word documents</span>
+            {!driveConnected && onConnectDrive ? (
+              <button onClick={() => onConnectDrive()} className={btnSecondaryCls}>
+                <Cloud className="w-4 h-4" />
+                Connect Google Drive
+              </button>
+            ) : (
+              <span className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                {driveConnected ? 'Auto-backed up to Google Drive' : 'Supports PDF, JPG, PNG, Word documents'}
+              </span>
+            )}
           </div>
 
-          <TableCard headers={['Document Name', 'Category', 'Size', 'Uploaded', 'Actions']} empty={pDocs.length === 0} emptyText="No documents uploaded for this patient yet.">
-            {pDocs.map((d) => (
+          <TableCard headers={['Document Name', 'Category', 'Size', 'Backup', 'Uploaded', 'Actions']} empty={pDocs.length === 0} emptyText="No documents uploaded for this patient yet.">
+            {pDocs.map((d) => {
+              const inDrive = isDriveStorageRef(d.storageRef);
+              return (
               <tr key={d.id} className="border-b border-[#F1F5F9] dark:border-[#1E293B] last:border-b-0">
                 <td className="py-2.5 px-4 text-xs font-medium text-[#0F172A] dark:text-[#F1F5F9]">{d.fileName}</td>
                 <td className="py-2.5 px-4 text-xs text-[#475569] dark:text-[#CBD5E1]">{d.category}</td>
                 <td className="py-2.5 px-4 font-mono text-xs text-[#64748B] dark:text-[#94A3B8] tabular-nums">{d.fileSizeLabel || '-'}</td>
+                <td className="py-2.5 px-4 text-xs">
+                  {inDrive ? (
+                    <span className="inline-flex items-center gap-1 font-medium text-[#15803D] dark:text-[#4ADE80]">
+                      <Cloud className="w-3.5 h-3.5" /> Drive
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 font-medium text-[#B45309] dark:text-[#FBBF24]">
+                      <CloudOff className="w-3.5 h-3.5" /> Local
+                    </span>
+                  )}
+                </td>
                 <td className="py-2.5 px-4 text-xs text-[#64748B] dark:text-[#94A3B8]">{d.uploadedDate} · {d.uploadedBy}</td>
                 <td className="py-2.5 px-4 flex items-center gap-1">
+                  {!inDrive && onSyncDocument && (
+                    <button onClick={() => onSyncDocument(d)} className={btnGhostCls} title="Back up local file to Google Drive">
+                      <RefreshCw className="w-3.5 h-3.5" /> Sync
+                    </button>
+                  )}
                   <button onClick={() => handlePreviewDoc(d)} className={btnGhostCls}><Eye className="w-3.5 h-3.5" /> Preview</button>
                   <button onClick={() => handleDownloadDoc(d)} className={btnGhostCls}><Download className="w-3.5 h-3.5" /> Download</button>
                   {canDeleteDoc && (
-                    <button onClick={() => onDeleteDocument(d)} className="p-1.5 text-[#DC2626] dark:text-[#F87171] hover:bg-red-50 dark:hover:bg-[#DC2626]/15 rounded-md cursor-pointer" aria-label="Delete document">
+                    <button onClick={() => setConfirmDeleteDoc(d)} className="p-1.5 text-[#DC2626] dark:text-[#F87171] hover:bg-red-50 dark:hover:bg-[#DC2626]/15 rounded-md cursor-pointer" aria-label="Delete document">
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </TableCard>
         </div>
       )}
@@ -930,11 +985,40 @@ export function PatientDashboard({
             <iframe src={previewDoc.url} title={previewDoc.name} className="w-full h-[65vh] rounded-lg border border-[#E2E8F0] dark:border-[#334155]" />
           )
         ) : (
-          <p className="text-sm text-[#64748B] dark:text-[#94A3B8] py-8 text-center">
-            Binary preview is available on the device where this file was uploaded. Sample metadata record only.
-          </p>
+          <div className="py-8 text-center space-y-3">
+            <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">
+              {previewDoc?.message || 'File preview is stored on the device where it was uploaded.'}
+            </p>
+            {previewDoc?.needsAuth && onConnectDrive && (
+              <button onClick={() => onConnectDrive()} className={btnPrimaryCls}>
+                <Cloud className="w-4 h-4" /> Connect Google Drive
+              </button>
+            )}
+          </div>
         )}
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteDoc)}
+        title="Delete document?"
+        message={
+          confirmDeleteDoc
+            ? isDriveStorageRef(confirmDeleteDoc.storageRef)
+              ? driveConnected
+                ? `Delete "${confirmDeleteDoc.fileName}"? This removes the record from the app and permanently deletes the backed-up copy from your Google Drive folder.`
+                : `Delete "${confirmDeleteDoc.fileName}"? This removes the record from the app. Connect Google Drive first if you also want its Google Drive copy deleted.`
+              : `Delete "${confirmDeleteDoc.fileName}" from the hospital app and this device?`
+            : ''
+        }
+        confirmLabel="Delete"
+        danger
+        onCancel={() => setConfirmDeleteDoc(null)}
+        onConfirm={() => {
+          const target = confirmDeleteDoc;
+          setConfirmDeleteDoc(null);
+          if (target) onDeleteDocument(target);
+        }}
+      />
 
       <Modal
         open={familyModalOpen}
@@ -978,8 +1062,18 @@ export function PatientDashboard({
                 max="130"
                 className={inputCls}
                 value={familyForm.age}
-                onChange={(e) => setFamilyForm((f) => ({ ...f, age: e.target.value }))}
-                placeholder="e.g. 32"
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  if (raw === '') {
+                    setFamilyForm((f) => ({ ...f, age: '', dob: '' }));
+                    return;
+                  }
+                  const n = Number(raw);
+                  if (!Number.isFinite(n)) return;
+                  const clamped = Math.max(0, Math.min(130, Math.round(n)));
+                  setFamilyForm((f) => ({ ...f, age: String(clamped), dob: calcDobFromAge(clamped) }));
+                }}
+                placeholder="Auto from DOB"
               />
             </Field>
             <Field label="Date of Birth">
@@ -987,32 +1081,35 @@ export function PatientDashboard({
                 type="date"
                 className={inputCls}
                 value={familyForm.dob}
-                onChange={(e) => setFamilyForm((f) => ({ ...f, dob: e.target.value }))}
+                onChange={(e) => {
+                  const nextDob = e.target.value;
+                  const computed = calcAgeFromDob(nextDob);
+                  setFamilyForm((f) => ({
+                    ...f,
+                    dob: nextDob,
+                    age: nextDob && computed !== undefined ? String(computed) : '',
+                  }));
+                }}
               />
             </Field>
             <Field label="Blood Group">
-              <input
-                type="text"
+              <select
                 className={inputCls}
                 value={familyForm.bloodGroup}
                 onChange={(e) => setFamilyForm((f) => ({ ...f, bloodGroup: e.target.value }))}
-                placeholder="e.g. O+"
-              />
+              >
+                <option value="">Select</option>
+                {['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'].map((b) => (
+                  <option key={b} value={b}>{b}</option>
+                ))}
+              </select>
             </Field>
-            <Field label="Mobile Number" required>
+            <Field label="Mobile / WhatsApp Number" required>
               <input
                 type="tel"
                 className={`${inputCls} font-mono`}
                 value={familyForm.phone}
-                onChange={(e) => setFamilyForm((f) => ({ ...f, phone: e.target.value }))}
-              />
-            </Field>
-            <Field label="WhatsApp Number">
-              <input
-                type="tel"
-                className={`${inputCls} font-mono`}
-                value={familyForm.whatsapp}
-                onChange={(e) => setFamilyForm((f) => ({ ...f, whatsapp: e.target.value }))}
+                onChange={(e) => setFamilyForm((f) => ({ ...f, phone: e.target.value, whatsapp: e.target.value }))}
               />
             </Field>
             <Field label="Address" className="sm:col-span-2">
@@ -1021,7 +1118,7 @@ export function PatientDashboard({
                 className={inputCls}
                 value={familyForm.address}
                 onChange={(e) => setFamilyForm((f) => ({ ...f, address: e.target.value }))}
-                placeholder="Street, area, landmark"
+                placeholder="House no., street, area"
               />
             </Field>
           </div>

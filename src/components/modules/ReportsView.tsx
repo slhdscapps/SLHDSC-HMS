@@ -181,7 +181,7 @@ function addModeBucket(
   const m = (mode || 'Cash').toLowerCase();
   if (m === 'credit' || m === 'due') return;
   if (m === 'upi' || m.includes('phonepe') || m.includes('gpay') || m.includes('paytm')) target.upi += amount;
-  else if (m === 'card' || m === 'bank transfer' || m === 'bank' || m === 'neft' || m === 'rtgs') target.cardBank += amount;
+  else if (m.includes('dmk') || m === 'card' || m === 'bank transfer' || m === 'bank' || m === 'neft' || m === 'rtgs') target.cardBank += amount;
   else target.cash += amount;
 }
 
@@ -435,12 +435,18 @@ export function ReportsView({
     };
 
     // Track already-invoiced lab & OP entries to avoid double-counting
+    const invoicedLabOrderNos = new Set<string>();
     const invoicedLabSignatures = new Set<string>();
     const invoicedOpKeys = new Set<string>();
     for (const inv of invoices) {
       if (inv.paymentStatus === 'Cancelled') continue;
       if (inv.category === 'Laboratory Charges') {
-        invoicedLabSignatures.add(`${inv.patientId}|${inv.date}|${Math.round(inv.totalAmount)}`);
+        const refs = (inv.notes || '').match(/LO-\d{4}-\d+/g);
+        if (refs && refs.length > 0) {
+          refs.forEach((r) => invoicedLabOrderNos.add(r));
+        } else {
+          invoicedLabSignatures.add(`${inv.patientId}|${inv.date}|${Math.round(inv.totalAmount)}`);
+        }
       }
 
       const key = headForInvoice(inv);
@@ -519,25 +525,30 @@ export function ReportsView({
       }
     }
 
-    // Include unbilled lab orders from Shri Lakshmi Diagnostics
+    // Include unbilled lab orders from Shri Lakshmi Diagnostics using exact paymentMode
     for (const order of labOrders) {
       const orderMs = getRecordTimeMs(order, 'createdAt');
       if (!inHospitalScope(orderMs, order.orderedDate)) continue;
+      if (order.orderNo && invoicedLabOrderNos.has(order.orderNo)) continue;
       const sig = `${order.patientId}|${order.orderedDate}|${Math.round(order.price)}`;
       if (invoicedLabSignatures.has(sig)) continue;
 
       const h = heads.lab;
       if (order.reportStatus === 'Cancelled') {
         if (order.paymentStatus === 'Paid') {
-          h.refund += order.price;
-          h.refundCash += order.price;
+          const refBucket = { cash: 0, upi: 0, cardBank: 0 };
+          addModeBucket(refBucket, order.paymentMode || 'Cash', Number(order.price) || 0);
+          h.refund += Number(order.price) || 0;
+          h.refundCash += refBucket.cash;
+          h.refundUpi += refBucket.upi;
+          h.refundCardBank += refBucket.cardBank;
         }
         continue;
       }
       h.count += 1;
       h.totalSale += order.price;
       if (order.paymentStatus === 'Paid') {
-        h.cash += order.price;
+        addModeBucket(h, order.paymentMode || 'Cash', Number(order.price) || 0);
       } else {
         h.due += order.price;
       }
@@ -1060,8 +1071,10 @@ export function ReportsView({
       else b.digital += sign * amt;
     };
 
+    const invoicedLabOrderNoShift = new Set<string>();
     const invoicedLabSigShift = new Set<string>();
     const invoicedOpKeyShift = new Set<string>();
+    const invoicedLabOrderNoToday = new Set<string>();
     const invoicedLabSigToday = new Set<string>();
     const invoicedOpKeyToday = new Set<string>();
 
@@ -1074,11 +1087,14 @@ export function ReportsView({
       const updatedMs = getRecordTimeMs(inv, 'updatedAt');
 
       if (sec === 'lab') {
+        const refs = (inv.notes || '').match(/LO-\d{4}-\d+/g);
         if (isSinceClose(createdMs, inv.date, cutoffMs, cutoffDate)) {
-          invoicedLabSigShift.add(`${inv.patientId}|${inv.date}|${Math.round(inv.totalAmount)}`);
+          if (refs && refs.length > 0) refs.forEach((r) => invoicedLabOrderNoShift.add(r));
+          else invoicedLabSigShift.add(`${inv.patientId}|${inv.date}|${Math.round(inv.totalAmount)}`);
         }
         if (inv.date === today) {
-          invoicedLabSigToday.add(`${inv.patientId}|${inv.date}|${Math.round(inv.totalAmount)}`);
+          if (refs && refs.length > 0) refs.forEach((r) => invoicedLabOrderNoToday.add(r));
+          else invoicedLabSigToday.add(`${inv.patientId}|${inv.date}|${Math.round(inv.totalAmount)}`);
         }
       } else if (sec === 'op') {
         if (isSinceClose(createdMs, inv.date, cutoffMs, cutoffDate)) {
@@ -1120,11 +1136,13 @@ export function ReportsView({
       const orderMs = getRecordTimeMs(order, 'createdAt');
       const sig = `${order.patientId}|${order.orderedDate}|${Math.round(order.price)}`;
       if (order.paymentStatus === 'Paid') {
-        if (isSinceClose(orderMs, order.orderedDate, cutoffMs, cutoffDate) && !invoicedLabSigShift.has(sig)) {
-          shiftLab.cash += Number(order.price) || 0;
+        const coveredShift = (order.orderNo && invoicedLabOrderNoShift.has(order.orderNo)) || invoicedLabSigShift.has(sig);
+        const coveredToday = (order.orderNo && invoicedLabOrderNoToday.has(order.orderNo)) || invoicedLabSigToday.has(sig);
+        if (isSinceClose(orderMs, order.orderedDate, cutoffMs, cutoffDate) && !coveredShift) {
+          addTo(shiftLab, order.paymentMode || 'Cash', Number(order.price) || 0, 1);
         }
-        if (order.orderedDate === today && !invoicedLabSigToday.has(sig)) {
-          todayLab.cash += Number(order.price) || 0;
+        if (order.orderedDate === today && !coveredToday) {
+          addTo(todayLab, order.paymentMode || 'Cash', Number(order.price) || 0, 1);
         }
       }
     }
@@ -1688,8 +1706,8 @@ export function ReportsView({
         Count: h.count,
         'Total Sale / Amt': h.totalSale,
         Cash: h.cash,
-        UPI: h.upi,
-        'Card / Bank': h.cardBank,
+        PhonePe: h.upi,
+        'DMK Account': h.cardBank,
         Due: nonRev ? 0 : h.due,
         'Refund / Returns': nonRev ? 0 : h.refund,
         'Due Received': nonRev ? 0 : h.dueReceived,
@@ -1701,8 +1719,8 @@ export function ReportsView({
       Count: '' as unknown as number,
       'Total Sale / Amt': '' as unknown as number,
       Cash: '' as unknown as number,
-      UPI: '' as unknown as number,
-      'Card / Bank': '' as unknown as number,
+      PhonePe: '' as unknown as number,
+      'DMK Account': '' as unknown as number,
       Due: '' as unknown as number,
       'Refund / Returns': '' as unknown as number,
       'Due Received': '' as unknown as number,
@@ -1715,8 +1733,8 @@ export function ReportsView({
         Count: dailyClose.hospitalTotals.count,
         'Total Sale / Amt': dailyClose.hospitalTotals.totalSale,
         Cash: dailyClose.hospitalTotals.cash,
-        UPI: dailyClose.hospitalTotals.upi,
-        'Card / Bank': dailyClose.hospitalTotals.cardBank,
+        PhonePe: dailyClose.hospitalTotals.upi,
+        'DMK Account': dailyClose.hospitalTotals.cardBank,
         Due: dailyClose.hospitalTotals.due,
         'Refund / Returns': dailyClose.hospitalTotals.refund,
         'Due Received': dailyClose.hospitalTotals.dueReceived,
@@ -1726,19 +1744,19 @@ export function ReportsView({
         Count: 0,
         'Total Sale / Amt': dailyClose.hospitalCounter.cashNet,
         Cash: dailyClose.hospitalCounter.cashNet,
-        UPI: 0,
-        'Card / Bank': 0,
+        PhonePe: 0,
+        'DMK Account': 0,
         Due: 0,
         'Refund / Returns': 0,
         'Due Received': 0,
       },
       {
-        Department: 'HOSPITAL NET UPI & BANK',
+        Department: 'HOSPITAL NET PHONEPE & DMK',
         Count: 0,
         'Total Sale / Amt': dailyClose.hospitalCounter.digitalNet,
         Cash: 0,
-        UPI: dailyClose.hospitalCounter.digitalNet,
-        'Card / Bank': 0,
+        PhonePe: dailyClose.hospitalCounter.digitalNet,
+        'DMK Account': 0,
         Due: 0,
         'Refund / Returns': 0,
         'Due Received': 0,
@@ -1748,8 +1766,8 @@ export function ReportsView({
         Count: 0,
         'Total Sale / Amt': dailyClose.hospitalCounter.netClosing,
         Cash: 0,
-        UPI: 0,
-        'Card / Bank': 0,
+        PhonePe: 0,
+        'DMK Account': 0,
         Due: 0,
         'Refund / Returns': 0,
         'Due Received': 0,
@@ -1763,8 +1781,8 @@ export function ReportsView({
         Count: dailyClose.pharmacyTotals.count,
         'Total Sale / Amt': dailyClose.pharmacyTotals.totalSale,
         Cash: dailyClose.pharmacyTotals.cash,
-        UPI: dailyClose.pharmacyTotals.upi,
-        'Card / Bank': dailyClose.pharmacyTotals.cardBank,
+        PhonePe: dailyClose.pharmacyTotals.upi,
+        'DMK Account': dailyClose.pharmacyTotals.cardBank,
         Due: dailyClose.pharmacyTotals.due,
         'Refund / Returns': dailyClose.pharmacyTotals.refund,
         'Due Received': dailyClose.pharmacyTotals.dueReceived,
@@ -1774,19 +1792,19 @@ export function ReportsView({
         Count: 0,
         'Total Sale / Amt': dailyClose.pharmacyCounter.cashNet,
         Cash: dailyClose.pharmacyCounter.cashNet,
-        UPI: 0,
-        'Card / Bank': 0,
+        PhonePe: 0,
+        'DMK Account': 0,
         Due: 0,
         'Refund / Returns': 0,
         'Due Received': 0,
       },
       {
-        Department: 'PHARMACY NET UPI & BANK',
+        Department: 'PHARMACY NET PHONEPE & DMK',
         Count: 0,
         'Total Sale / Amt': dailyClose.pharmacyCounter.digitalNet,
         Cash: 0,
-        UPI: dailyClose.pharmacyCounter.digitalNet,
-        'Card / Bank': 0,
+        PhonePe: dailyClose.pharmacyCounter.digitalNet,
+        'DMK Account': 0,
         Due: 0,
         'Refund / Returns': 0,
         'Due Received': 0,
@@ -1796,8 +1814,8 @@ export function ReportsView({
         Count: 0,
         'Total Sale / Amt': dailyClose.pharmacyCounter.netClosing,
         Cash: 0,
-        UPI: 0,
-        'Card / Bank': 0,
+        PhonePe: 0,
+        'DMK Account': 0,
         Due: 0,
         'Refund / Returns': 0,
         'Due Received': 0,
@@ -1821,8 +1839,8 @@ export function ReportsView({
           Count: dailyClose.totals.count,
           'Total Sale / Amt': dailyClose.totals.totalSale,
           Cash: dailyClose.totals.cash,
-          UPI: dailyClose.totals.upi,
-          'Card / Bank': dailyClose.totals.cardBank,
+          PhonePe: dailyClose.totals.upi,
+          'DMK Account': dailyClose.totals.cardBank,
           Due: dailyClose.totals.due,
           'Refund / Returns': dailyClose.totals.refund,
           'Due Received': dailyClose.totals.dueReceived,
@@ -1832,19 +1850,19 @@ export function ReportsView({
           Count: 0,
           'Total Sale / Amt': dailyClose.netCashInHand,
           Cash: dailyClose.netCashInHand,
-          UPI: 0,
-          'Card / Bank': 0,
+          PhonePe: 0,
+          'DMK Account': 0,
           Due: 0,
           'Refund / Returns': 0,
           'Due Received': 0,
         },
         {
-          Department: 'COMBINED NET UPI & BANK',
+          Department: 'COMBINED NET PHONEPE & DMK',
           Count: 0,
           'Total Sale / Amt': dailyClose.netDigitalInBank,
           Cash: 0,
-          UPI: dailyClose.netDigitalInBank,
-          'Card / Bank': 0,
+          PhonePe: dailyClose.netDigitalInBank,
+          'DMK Account': 0,
           Due: 0,
           'Refund / Returns': 0,
           'Due Received': 0,
@@ -1854,8 +1872,8 @@ export function ReportsView({
           Count: 0,
           'Total Sale / Amt': dailyClose.netDayClosing,
           Cash: 0,
-          UPI: 0,
-          'Card / Bank': 0,
+          PhonePe: 0,
+          'DMK Account': 0,
           Due: 0,
           'Refund / Returns': 0,
           'Due Received': 0,
@@ -1917,6 +1935,7 @@ export function ReportsView({
       return 'op';
     };
 
+    const invoicedLabOrderNos = new Set<string>();
     const invoicedLabSignatures = new Set<string>();
     const invoicedOpKeys = new Set<string>();
     let discountsGiven = 0;
@@ -1925,7 +1944,12 @@ export function ReportsView({
       if (inv.paymentStatus === 'Cancelled') continue;
       const key = headForInvoice(inv);
       if (key === 'lab') {
-        invoicedLabSignatures.add(`${inv.patientId}|${inv.date}|${Math.round(inv.totalAmount)}`);
+        const refs = (inv.notes || '').match(/LO-\d{4}-\d+/g);
+        if (refs && refs.length > 0) {
+          refs.forEach((r) => invoicedLabOrderNos.add(r));
+        } else {
+          invoicedLabSignatures.add(`${inv.patientId}|${inv.date}|${Math.round(inv.totalAmount)}`);
+        }
       } else if (key === 'op') {
         invoicedOpKeys.add(`${inv.patientId}|${inv.date}`);
       }
@@ -1996,23 +2020,28 @@ export function ReportsView({
       }
     }
 
-    // Un-invoiced Lab orders in range
+    // Un-invoiced Lab orders in range — honor exact order.paymentMode
     for (const order of labOrders) {
       if (!inPnlRange(order.orderedDate)) continue;
+      if (order.orderNo && invoicedLabOrderNos.has(order.orderNo)) continue;
       const sig = `${order.patientId}|${order.orderedDate}|${Math.round(order.price)}`;
       if (invoicedLabSignatures.has(sig)) continue;
       const h = heads.lab;
       if (order.reportStatus === 'Cancelled') {
         if (order.paymentStatus === 'Paid') {
-          h.refund += order.price;
-          h.refundCash += order.price;
+          const refBucket = { cash: 0, upi: 0, cardBank: 0 };
+          addModeBucket(refBucket, order.paymentMode || 'Cash', Number(order.price) || 0);
+          h.refund += Number(order.price) || 0;
+          h.refundCash += refBucket.cash;
+          h.refundUpi += refBucket.upi;
+          h.refundCardBank += refBucket.cardBank;
         }
         continue;
       }
       h.count += 1;
       h.totalSale += order.price;
       if (order.paymentStatus === 'Paid') {
-        h.cash += order.price;
+        addModeBucket(h, order.paymentMode || 'Cash', Number(order.price) || 0);
       } else {
         h.due += order.price;
       }
@@ -2269,23 +2298,23 @@ export function ReportsView({
 
   const exportPnlExcel = () => {
     const rows: Record<string, string | number>[] = [
-      { Section: 'SUMMARY', Item: 'Date Range', Cash: '', 'PhonePe / UPI': '', 'Card / Bank': '', Total: pnlRangeLabel },
-      { Section: 'BUSINESS IN', Item: 'Total Cash Received (Net of Refunds)', Cash: pnlReport.netCashReceived, 'PhonePe / UPI': 0, 'Card / Bank': 0, Total: pnlReport.netCashReceived },
-      { Section: 'BUSINESS IN', Item: 'Total PhonePe / UPI Received (Net of Refunds)', Cash: 0, 'PhonePe / UPI': pnlReport.netPhonePeReceived, 'Card / Bank': 0, Total: pnlReport.netPhonePeReceived },
-      { Section: 'BUSINESS IN', Item: 'Total Card / Bank Received (Net of Refunds)', Cash: 0, 'PhonePe / UPI': 0, 'Card / Bank': pnlReport.netCardBankReceived, Total: pnlReport.netCardBankReceived },
-      { Section: 'BUSINESS IN', Item: 'TOTAL BUSINESS IN (Collections Net of Refunds)', Cash: pnlReport.netCashReceived, 'PhonePe / UPI': pnlReport.netPhonePeReceived, 'Card / Bank': pnlReport.netCardBankReceived, Total: pnlReport.totalBusinessIn },
-      { Section: 'EXPENSES OUT', Item: 'Hospital Operational Expenses', Cash: pnlReport.hospExpCash, 'PhonePe / UPI': pnlReport.hospExpUpi, 'Card / Bank': pnlReport.hospExpCardBank, Total: pnlReport.hospExpCash + pnlReport.hospExpUpi + pnlReport.hospExpCardBank },
-      { Section: 'EXPENSES OUT', Item: 'Pharmacy Expenses Out', Cash: pnlReport.phmExpCash, 'PhonePe / UPI': pnlReport.phmExpUpi, 'Card / Bank': pnlReport.phmExpCardBank, Total: pnlReport.phmExpCash + pnlReport.phmExpUpi + pnlReport.phmExpCardBank },
-      { Section: 'EXPENSES OUT', Item: 'Distributor & Supplier Payments', Cash: pnlReport.distExpCash, 'PhonePe / UPI': pnlReport.distExpUpi, 'Card / Bank': pnlReport.distExpCardBank, Total: pnlReport.distExpCash + pnlReport.distExpUpi + pnlReport.distExpCardBank },
-      { Section: 'EXPENSES OUT', Item: 'TOTAL EXPENSES OUT', Cash: pnlReport.totalCashSpent, 'PhonePe / UPI': pnlReport.totalPhonePeSpent, 'Card / Bank': pnlReport.totalCardBankSpent, Total: pnlReport.totalExpensesOut },
-      { Section: 'NET P&L', Item: 'NET PROFIT / SURPLUS (Business In - Expenses Out)', Cash: pnlReport.netCashPosition, 'PhonePe / UPI': pnlReport.netPhonePePosition, 'Card / Bank': pnlReport.netCardBankPosition, Total: pnlReport.netProfitLoss },
-      { Section: 'DEPARTMENT', Item: '--- Department-wise Revenue ---', Cash: '', 'PhonePe / UPI': '', 'Card / Bank': '', Total: '' },
+      { Section: 'SUMMARY', Item: 'Date Range', Cash: '', PhonePe: '', 'DMK Account': '', Total: pnlRangeLabel },
+      { Section: 'BUSINESS IN', Item: 'Total Cash Received (Net of Refunds)', Cash: pnlReport.netCashReceived, PhonePe: 0, 'DMK Account': 0, Total: pnlReport.netCashReceived },
+      { Section: 'BUSINESS IN', Item: 'Total PhonePe Received (Net of Refunds)', Cash: 0, PhonePe: pnlReport.netPhonePeReceived, 'DMK Account': 0, Total: pnlReport.netPhonePeReceived },
+      { Section: 'BUSINESS IN', Item: 'Total DMK Account Received (Net of Refunds)', Cash: 0, PhonePe: 0, 'DMK Account': pnlReport.netCardBankReceived, Total: pnlReport.netCardBankReceived },
+      { Section: 'BUSINESS IN', Item: 'TOTAL BUSINESS IN (Collections Net of Refunds)', Cash: pnlReport.netCashReceived, PhonePe: pnlReport.netPhonePeReceived, 'DMK Account': pnlReport.netCardBankReceived, Total: pnlReport.totalBusinessIn },
+      { Section: 'EXPENSES OUT', Item: 'Hospital Operational Expenses', Cash: pnlReport.hospExpCash, PhonePe: pnlReport.hospExpUpi, 'DMK Account': pnlReport.hospExpCardBank, Total: pnlReport.hospExpCash + pnlReport.hospExpUpi + pnlReport.hospExpCardBank },
+      { Section: 'EXPENSES OUT', Item: 'Pharmacy Expenses Out', Cash: pnlReport.phmExpCash, PhonePe: pnlReport.phmExpUpi, 'DMK Account': pnlReport.phmExpCardBank, Total: pnlReport.phmExpCash + pnlReport.phmExpUpi + pnlReport.phmExpCardBank },
+      { Section: 'EXPENSES OUT', Item: 'Distributor & Supplier Payments', Cash: pnlReport.distExpCash, PhonePe: pnlReport.distExpUpi, 'DMK Account': pnlReport.distExpCardBank, Total: pnlReport.distExpCash + pnlReport.distExpUpi + pnlReport.distExpCardBank },
+      { Section: 'EXPENSES OUT', Item: 'TOTAL EXPENSES OUT', Cash: pnlReport.totalCashSpent, PhonePe: pnlReport.totalPhonePeSpent, 'DMK Account': pnlReport.totalCardBankSpent, Total: pnlReport.totalExpensesOut },
+      { Section: 'NET P&L', Item: 'NET PROFIT / SURPLUS (Business In - Expenses Out)', Cash: pnlReport.netCashPosition, PhonePe: pnlReport.netPhonePePosition, 'DMK Account': pnlReport.netCardBankPosition, Total: pnlReport.netProfitLoss },
+      { Section: 'DEPARTMENT', Item: '--- Department-wise Revenue ---', Cash: '', PhonePe: '', 'DMK Account': '', Total: '' },
       ...pnlReport.headList.map((h) => ({
         Section: 'DEPARTMENT',
         Item: `${h.title} (${h.count} bills, Billed: ${h.totalSale}, Due: ${h.due})`,
         Cash: Number((h.cash + h.dueReceivedCash - h.refundCash).toFixed(2)),
-        'PhonePe / UPI': Number((h.upi + h.dueReceivedUpi - h.refundUpi).toFixed(2)),
-        'Card / Bank': Number((h.cardBank + h.dueReceivedCardBank - h.refundCardBank).toFixed(2)),
+        PhonePe: Number((h.upi + h.dueReceivedUpi - h.refundUpi).toFixed(2)),
+        'DMK Account': Number((h.cardBank + h.dueReceivedCardBank - h.refundCardBank).toFixed(2)),
         Total: Number((h.cash + h.upi + h.cardBank + h.dueReceived - h.refund).toFixed(2)),
       })),
     ];
@@ -3512,11 +3541,11 @@ export function ReportsView({
               </div>
             </div>
 
-            {/* Cash vs PhonePe / UPI vs Card / Bank Flow Matrix */}
+            {/* Cash vs PhonePe vs DMK Account Flow Matrix */}
             <div className="bg-white dark:bg-[#111827] border border-[#E2E8F0] dark:border-[#1E293B] rounded-xl overflow-hidden">
               <div className="px-5 py-3.5 border-b border-[#E2E8F0] dark:border-[#1E293B] flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">Payment Mode Reconciliation (Cash vs PhonePe / UPI vs Card / Bank)</h4>
+                  <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">Payment Mode Reconciliation (Cash vs PhonePe vs DMK Account)</h4>
                   {(pnlReport.changeInCash + pnlReport.changeInUpi > 0) && (
                     <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] mt-0.5">
                       Net Channel Balance includes +{formatCurrency(pnlReport.changeInCash + pnlReport.changeInUpi)} Change In float (excluded from Net Profit / Loss revenue).
@@ -3551,7 +3580,7 @@ export function ReportsView({
                       </td>
                     </tr>
                     <tr className="border-b border-[#F1F5F9] dark:border-[#1E293B] hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]">
-                      <td className="py-3 px-5 text-xs font-semibold text-[#6D28D9] dark:text-[#C4B5FD]">PhonePe / UPI</td>
+                      <td className="py-3 px-5 text-xs font-semibold text-[#6D28D9] dark:text-[#C4B5FD]">PhonePe</td>
                       <td className="py-3 px-4 font-mono text-xs text-right tabular-nums">{formatCurrency(pnlReport.grossPhonePeReceived)}</td>
                       <td className="py-3 px-4 font-mono text-xs text-right tabular-nums text-[#DC2626] dark:text-[#F87171]">{formatCurrency(pnlReport.refundsPhonePe)}</td>
                       <td className="py-3 px-4 font-mono text-xs text-right tabular-nums font-semibold text-[#047857] dark:text-[#34D399]">{formatCurrency(pnlReport.netPhonePeReceived)}</td>
@@ -3562,7 +3591,7 @@ export function ReportsView({
                       </td>
                     </tr>
                     <tr className="border-b border-[#F1F5F9] dark:border-[#1E293B] hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]">
-                      <td className="py-3 px-5 text-xs font-semibold text-[#475569] dark:text-[#CBD5E1]">Card / Bank Transfer</td>
+                      <td className="py-3 px-5 text-xs font-semibold text-[#475569] dark:text-[#CBD5E1]">DMK Account</td>
                       <td className="py-3 px-4 font-mono text-xs text-right tabular-nums">{formatCurrency(pnlReport.grossCardBankReceived)}</td>
                       <td className="py-3 px-4 font-mono text-xs text-right tabular-nums text-[#DC2626] dark:text-[#F87171]">{formatCurrency(pnlReport.refundsCardBank)}</td>
                       <td className="py-3 px-4 font-mono text-xs text-right tabular-nums font-semibold text-[#047857] dark:text-[#34D399]">{formatCurrency(pnlReport.netCardBankReceived)}</td>
@@ -3760,7 +3789,7 @@ export function ReportsView({
                             </td>
                             <td className="py-2.5 px-4 text-xs text-[#475569] dark:text-[#CBD5E1]">{ex.paidBy || '-'}</td>
                             <td className="py-2.5 px-4 text-xs font-medium text-[#0F172A] dark:text-[#F1F5F9]">
-                              {ex.paymentMode === 'UPI' ? 'PhonePe / UPI' : ex.paymentMode}
+                              {ex.paymentMode === 'UPI' ? 'PhonePe' : ex.paymentMode === 'Card' || ex.paymentMode === 'Bank Transfer' ? 'DMK Account' : ex.paymentMode}
                             </td>
                             <td
                               className={`py-2.5 px-5 font-mono text-xs text-right tabular-nums font-semibold ${
@@ -3967,8 +3996,8 @@ export function ReportsView({
                         <th className="py-2.5 px-3 font-medium text-right">Count</th>
                         <th className="py-2.5 px-3 font-medium text-right">Total Sale / Amt</th>
                         <th className="py-2.5 px-3 font-medium text-right">Cash</th>
-                        <th className="py-2.5 px-3 font-medium text-right">UPI</th>
-                        <th className="py-2.5 px-3 font-medium text-right">Card / Bank</th>
+                        <th className="py-2.5 px-3 font-medium text-right">PhonePe</th>
+                        <th className="py-2.5 px-3 font-medium text-right">DMK Account</th>
                         <th className="py-2.5 px-3 font-medium text-right">Due</th>
                         <th className="py-2.5 px-3 font-medium text-right">Refund / Return</th>
                         <th className="py-2.5 px-4 font-medium text-right">Due Received</th>
@@ -4142,8 +4171,8 @@ export function ReportsView({
                       <th className="py-2.5 px-3 font-medium text-right">Count</th>
                       <th className="py-2.5 px-3 font-medium text-right">Total Sale / Amt</th>
                       <th className="py-2.5 px-3 font-medium text-right">Cash</th>
-                      <th className="py-2.5 px-3 font-medium text-right">UPI</th>
-                      <th className="py-2.5 px-3 font-medium text-right">Card / Bank</th>
+                      <th className="py-2.5 px-3 font-medium text-right">PhonePe</th>
+                      <th className="py-2.5 px-3 font-medium text-right">DMK Account</th>
                       <th className="py-2.5 px-3 font-medium text-right">Due</th>
                       <th className="py-2.5 px-3 font-medium text-right">Refund / Return</th>
                       <th className="py-2.5 px-4 font-medium text-right">Due Received</th>
@@ -4280,7 +4309,7 @@ export function ReportsView({
               </div>
               <div className="bg-white dark:bg-[#111827] border border-[#E2E8F0] dark:border-[#1E293B] rounded-xl p-4 flex items-center justify-between">
                 <div>
-                  <div className="text-xs text-[#64748B] dark:text-[#94A3B8]">Combined UPI / Card / Bank</div>
+                  <div className="text-xs text-[#64748B] dark:text-[#94A3B8]">Combined PhonePe / DMK</div>
                   <div className="text-[11px] text-[#94A3B8] mt-0.5">Hospital Online Net + Pharmacy Online Net</div>
                 </div>
                 <div className={`text-lg font-mono font-semibold tabular-nums ${dailyClose.netDigitalInBank < 0 ? 'text-[#DC2626] dark:text-[#F87171]' : 'text-[#0F172A] dark:text-[#F1F5F9]'}`}>
@@ -5312,8 +5341,8 @@ function DepartmentTile({ head }: { head: HeadStats }) {
 
       <div className="border-t border-[#F1F5F9] dark:border-[#1E293B] pt-2.5 space-y-1.5 text-xs flex-1">
         <TileRow label="Cash" value={formatCurrency(head.cash)} />
-        <TileRow label="UPI" value={formatCurrency(head.upi)} />
-        <TileRow label="Card / Bank" value={formatCurrency(head.cardBank)} muted={head.cardBank === 0} />
+        <TileRow label="PhonePe" value={formatCurrency(head.upi)} />
+        <TileRow label="DMK Account" value={formatCurrency(head.cardBank)} muted={head.cardBank === 0} />
         <TileRow
           label="Due"
           value={isNonRevenue ? '—' : formatCurrency(head.due)}

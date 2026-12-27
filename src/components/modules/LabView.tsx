@@ -189,6 +189,7 @@ export function LabView({
   const [ordering, setOrdering] = useState(false);
   const [priority, setPriority] = useState<LabOrder['priority']>('Routine');
   const [orderPaymentStatus, setOrderPaymentStatus] = useState<'Paid' | 'Pending'>('Pending');
+  const [orderPaymentMode, setOrderPaymentMode] = useState<'Cash' | 'PhonePe' | 'DMK Account'>('Cash');
   const [clinicalNotes, setClinicalNotes] = useState('');
   const [appendToExistingOrder, setAppendToExistingOrder] = useState(true);
 
@@ -198,6 +199,7 @@ export function LabView({
   const [remarks, setRemarks] = useState('');
   const [editSampleStatus, setEditSampleStatus] = useState<LabOrder['sampleStatus']>('Pending Collection');
   const [editPaymentStatus, setEditPaymentStatus] = useState<'Paid' | 'Pending'>('Pending');
+  const [editPaymentMode, setEditPaymentMode] = useState<'Cash' | 'PhonePe' | 'DMK Account'>('Cash');
   const [editPriority, setEditPriority] = useState<LabOrder['priority']>('Routine');
   const [editOrderPrice, setEditOrderPrice] = useState(0);
   const [editOrderDoctorId, setEditOrderDoctorId] = useState('');
@@ -520,6 +522,13 @@ export function LabView({
     setRemarks(order.remarks || '');
     setEditSampleStatus(order.sampleStatus);
     setEditPaymentStatus(order.paymentStatus || 'Pending');
+    setEditPaymentMode(
+      order.paymentMode === 'PhonePe' || order.paymentMode === 'UPI'
+        ? 'PhonePe'
+        : order.paymentMode === 'DMK Account' || order.paymentMode === 'Card' || order.paymentMode === 'Bank Transfer'
+          ? 'DMK Account'
+          : 'Cash'
+    );
     setEditPriority(order.priority || 'Routine');
     setEditOrderPrice(order.price);
     setEditOrderDoctorId(order.doctorId || '');
@@ -549,6 +558,7 @@ export function LabView({
       remarks: remarks.trim(),
       sampleStatus: editSampleStatus,
       paymentStatus: editPaymentStatus,
+      ...(editPaymentStatus === 'Paid' ? { paymentMode: editPaymentMode } : {}),
       priority: editPriority,
       price: Math.max(0, Number(editOrderPrice) || 0),
       ...(doc ? { doctorId: doc.id, doctorName: doc.name } : {}),
@@ -579,7 +589,7 @@ export function LabView({
       Technician: o.technicianName || '',
       'Verified By': o.verifiedBy || '',
       Price: o.price,
-      Payment: o.paymentStatus || 'Pending',
+      Payment: o.paymentStatus === 'Paid' && o.paymentMode ? `Paid (${o.paymentMode})` : o.paymentStatus || 'Pending',
     }));
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
@@ -1043,6 +1053,7 @@ export function LabView({
                 hasCritical: hasCrit,
                 price: combinedPrice,
                 paymentStatus: allPaid ? 'Paid' : 'Pending',
+                ...(allPaid ? { paymentMode: first.paymentMode || 'Cash' } : {}),
                 orderedDate: first.orderedDate,
               });
               for (const old of ordersToMerge) {
@@ -1184,7 +1195,7 @@ export function LabView({
                           <td className="py-3 px-4">
                             <StatusText status={o.reportStatus} />
                             <div className={`text-[10px] font-mono mt-0.5 ${o.paymentStatus === 'Paid' ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#D97706] dark:text-[#FBBF24]'}`}>
-                              {o.paymentStatus || 'Pending'}
+                              {o.paymentStatus === 'Paid' && o.paymentMode ? `Paid · ${o.paymentMode}` : o.paymentStatus || 'Pending'}
                             </div>
                           </td>
                           <td className="py-3 px-4 font-mono text-xs text-right tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
@@ -1549,7 +1560,7 @@ export function LabView({
                           <td className="py-3 px-3 whitespace-nowrap">
                             <StatusText status={o.reportStatus} />
                             <div className={`text-[10px] font-mono mt-0.5 ${o.paymentStatus === 'Paid' ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#D97706] dark:text-[#FBBF24]'}`}>
-                              {o.paymentStatus || 'Pending'}
+                              {o.paymentStatus === 'Paid' && o.paymentMode ? `Paid · ${o.paymentMode}` : o.paymentStatus || 'Pending'}
                             </div>
                           </td>
                           <td className="py-3 px-3 font-mono text-right tabular-nums whitespace-nowrap">{formatCurrency(o.price)}</td>
@@ -1743,6 +1754,9 @@ export function LabView({
                     existingTarget.paymentStatus === 'Paid' && orderPaymentStatus === 'Paid'
                       ? 'Paid'
                       : 'Pending',
+                  ...(existingTarget.paymentStatus === 'Paid' && orderPaymentStatus === 'Paid'
+                    ? { paymentMode: orderPaymentMode }
+                    : {}),
                   reportStatus:
                     existingTarget.reportStatus === 'Verified' || existingTarget.reportStatus === 'Approved'
                       ? 'Entered'
@@ -1768,6 +1782,7 @@ export function LabView({
                   hasCritical: false,
                   price: combinedTotal,
                   paymentStatus: orderPaymentStatus,
+                  ...(orderPaymentStatus === 'Paid' ? { paymentMode: orderPaymentMode } : {}),
                   orderedDate: date,
                 };
                 await onCreateOrder(singleOrder);
@@ -1809,7 +1824,7 @@ export function LabView({
             </label>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className={`grid grid-cols-1 gap-3 ${orderPaymentStatus === 'Paid' ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
             <Field label="Referring Doctor">
               <select value={doctorId} onChange={(e) => setDoctorId(e.target.value)} className={inputCls}>
                 <option value="">Self / Walk-in</option>
@@ -1827,6 +1842,15 @@ export function LabView({
                 <option value="Paid">Paid</option>
               </select>
             </Field>
+            {orderPaymentStatus === 'Paid' && (
+              <Field label="Payment Mode">
+                <select value={orderPaymentMode} onChange={(e) => setOrderPaymentMode(e.target.value as 'Cash' | 'PhonePe' | 'DMK Account')} className={inputCls}>
+                  <option value="Cash">Cash</option>
+                  <option value="PhonePe">PhonePe</option>
+                  <option value="DMK Account">DMK Account</option>
+                </select>
+              </Field>
+            )}
           </div>
 
           <Field label="Select Tests & Health Packages (Multiple Allowed)" required>
@@ -2029,7 +2053,9 @@ export function LabView({
               </div>
               <div>
                 <div className="text-[#94A3B8]">Fee / Payment</div>
-                <div className="font-mono font-medium text-[#0F172A] dark:text-[#F1F5F9]">{formatCurrency(viewOrder.price)} · {viewOrder.paymentStatus || 'Pending'}</div>
+                <div className="font-mono font-medium text-[#0F172A] dark:text-[#F1F5F9]">
+                  {formatCurrency(viewOrder.price)} · {viewOrder.paymentStatus === 'Paid' && viewOrder.paymentMode ? `Paid (${viewOrder.paymentMode})` : viewOrder.paymentStatus || 'Pending'}
+                </div>
               </div>
             </div>
 
@@ -2144,7 +2170,7 @@ export function LabView({
       >
         <div className="space-y-4">
           {/* Order Metadata Controls */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 p-3 bg-[#F8FAFC] dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-[#1E293B] rounded-lg">
+          <div className={`grid grid-cols-2 sm:grid-cols-3 ${editPaymentStatus === 'Paid' ? 'lg:grid-cols-6' : 'lg:grid-cols-5'} gap-2.5 p-3 bg-[#F8FAFC] dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-[#1E293B] rounded-lg`}>
             <Field label="Sample Status">
               <select value={editSampleStatus} onChange={(e) => setEditSampleStatus(e.target.value as LabOrder['sampleStatus'])} className={`${inputCls} py-1.5 text-xs`}>
                 <option>Pending Collection</option>
@@ -2159,6 +2185,15 @@ export function LabView({
                 <option value="Paid">Paid</option>
               </select>
             </Field>
+            {editPaymentStatus === 'Paid' && (
+              <Field label="Mode">
+                <select value={editPaymentMode} onChange={(e) => setEditPaymentMode(e.target.value as 'Cash' | 'PhonePe' | 'DMK Account')} className={`${inputCls} py-1.5 text-xs`}>
+                  <option value="Cash">Cash</option>
+                  <option value="PhonePe">PhonePe</option>
+                  <option value="DMK Account">DMK Account</option>
+                </select>
+              </Field>
+            )}
             <Field label="Priority">
               <select value={editPriority} onChange={(e) => setEditPriority(e.target.value as LabOrder['priority'])} className={`${inputCls} py-1.5 text-xs`}>
                 <option>Routine</option><option>Urgent</option><option>STAT</option>

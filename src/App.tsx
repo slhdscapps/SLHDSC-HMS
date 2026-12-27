@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import { collection, deleteDoc, deleteField, doc, getDoc, getDocs, limit, query, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import {
   Activity,
@@ -30,8 +30,25 @@ import {
   Wallet,
   WalletCards,
   ClipboardCheck,
+  Cloud,
 } from 'lucide-react';
-import { auth, clip, db, googleProvider, newId, nowDisplay, testConnection, todayStr } from './lib/firebase';
+import {
+  auth,
+  calcAgeFromDob,
+  calcDobFromAge,
+  clearDriveAccessToken,
+  clip,
+  db,
+  getDriveAccessToken,
+  googleProvider,
+  newId,
+  nowDisplay,
+  requestDriveAccessToken,
+  setDriveAccessToken,
+  subscribeDriveToken,
+  testConnection,
+  todayStr,
+} from './lib/firebase';
 import {
   createImmutableRecord,
   createRecord,
@@ -44,9 +61,9 @@ import {
   updateRecord,
 } from './lib/dataService';
 import { CBP_LAB_TEST_DEF, LFT_LAB_TEST_DEF, LIPID_LAB_TEST_DEF, isSeeded, seedSampleHospitalData } from './lib/seed';
-import { deleteFileBlob, formatBytes, saveFileBlob } from './lib/docVault';
+import { deleteFileBlob, formatBytes, isDriveStorageRef, syncLocalFileToCloud, uploadDocumentFile } from './lib/docVault';
 import { formatMedicineName } from './components/ui/MedicineSearchPicker';
-import { downloadFullBackupZip } from './lib/backup';
+import { downloadFullBackupZip, saveFullBackupToDrive } from './lib/backup';
 import {
   Admission,
   AppNotification,
@@ -234,6 +251,7 @@ function HmsShell() {
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [accessPending, setAccessPending] = useState(false);
+  const [driveConnected, setDriveConnected] = useState<boolean>(() => Boolean(getDriveAccessToken()));
 
   const [activeModule, setActiveModule] = useState<HmsModule>('dashboard');
   const [appointmentsTab, setAppointmentsTab] = useState<'appointments' | 'followups' | 'dues' | 'expenses'>('appointments');
@@ -279,6 +297,7 @@ function HmsShell() {
   const [invites, setInvites] = useState<StaffInvite[]>([]);
   const [lastBackup, setLastBackup] = useState<LastBackupMeta | null>(null);
   const [quickBackingUp, setQuickBackingUp] = useState(false);
+  const [savingDriveBackup, setSavingDriveBackup] = useState(false);
   const [branding, setBranding] = useState<HospitalBrandingConfig>(DEFAULT_BRANDING);
   const [relievingNotes, setRelievingNotes] = useState<RelievingNote[]>([]);
   const [relievingModalOpen, setRelievingModalOpen] = useState(false);
@@ -491,9 +510,13 @@ function HmsShell() {
       setAlreadySeeded(seedFlag || pts.length > 0);
       if (widgetPref) {
         setWidgets({ ...DEFAULT_WIDGETS, ...(widgetPref as Partial<Record<DashboardWidgetId, boolean>>) });
+      } else {
+        setWidgets(DEFAULT_WIDGETS);
       }
       if (lastBackupPref) {
         setLastBackup(lastBackupPref as LastBackupMeta);
+      } else {
+        setLastBackup(null);
       }
       if (brandingPref) {
         const merged = mergeBrandingConfig(brandingPref as Partial<HospitalBrandingConfig>);
@@ -549,10 +572,15 @@ function HmsShell() {
   }, [toast]);
 
   useEffect(() => {
+    return subscribeDriveToken(setDriveConnected);
+  }, []);
+
+  useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (u) => {
       setUser(u);
       setAccessPending(false);
       if (!u) {
+        clearDriveAccessToken();
         setStaff(null);
         setAuthReady(true);
         return;
@@ -710,7 +738,9 @@ function HmsShell() {
     setAuthLoading(true);
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const result = await signInWithPopup(auth, googleProvider);
+      const cred = GoogleAuthProvider.credentialFromResult(result);
+      setDriveAccessToken(cred?.accessToken || null);
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/unauthorized-domain') {
@@ -1266,6 +1296,349 @@ function HmsShell() {
     toast('success', `Imported ${added} medicine(s)${rows.length > added ? ` (${rows.length - added} skipped)` : ''}.`);
   };
 
+  const handleImportPatients = async (rows: Record<string, unknown>[]) => {
+    if (!staff) return;
+    const pick = (row: Record<string, unknown>, keys: string[]): unknown => {
+      const rowKeys = Object.keys(row);
+      for (const k of keys) {
+        if (row[k] !== undefined && row[k] !== null && String(row[k]).trim() !== '') return row[k];
+        const matchKey = rowKeys.find((rk) => rk.trim().toLowerCase() === k.toLowerCase());
+        if (matchKey && row[matchKey] !== undefined && row[matchKey] !== null && String(row[matchKey]).trim() !== '') {
+          return row[matchKey];
+        }
+      }
+      return undefined;
+    };
+    const normalizeDateStr = (v: unknown): string => {
+      if (v === undefined || v === null || String(v).trim() === '') return '';
+      if (v instanceof Date && !Number.isNaN(v.getTime())) {
+        return v.toISOString().slice(0, 10);
+      }
+      if (typeof v === 'number' && Number.isFinite(v) && v > 1000 && v < 100000) {
+        const d = new Date(Math.round((v - 25569) * 86400 * 1000));
+        if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+      }
+      const s = String(v).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+      const parsed = new Date(s);
+      if (!Number.isNaN(parsed.getTime()) && s.length > 8) {
+        return parsed.toISOString().slice(0, 10);
+      }
+      return s;
+    };
+
+    const existingNamePhones = new Set(
+      patients.map((p) => `${p.fullName.trim().toLowerCase()}|${p.phone.replace(/\D/g, '')}`)
+    );
+    const existingCodes = new Set(
+      patients.map((p) => (p.patientCode || '').trim().toUpperCase()).filter(Boolean)
+    );
+    const existingUhids = new Set(
+      patients.map((p) => (p.uhid || '').trim().toUpperCase()).filter(Boolean)
+    );
+
+    const year = new Date().getFullYear();
+    let maxPatSeq = patients.reduce((max, p) => {
+      const m = /(\d+)$/.exec(p.patientCode || '');
+      const n = m ? Number(m[1]) : 0;
+      return Number.isFinite(n) && n > max ? n : max;
+    }, patients.length);
+    let maxUhidSeq = patients.reduce((max, p) => {
+      const m = /(\d+)$/.exec(p.uhid || '');
+      const n = m ? Number(m[1]) : 0;
+      return Number.isFinite(n) && n > max ? n : max;
+    }, 88100 + patients.length);
+
+    let added = 0;
+    let skipped = 0;
+    for (const r of rows) {
+      const fullName = clip(
+        String(pick(r, ['fullName', 'Full Name', 'Patient Name', 'name', 'Name']) ?? ''),
+        140
+      );
+      const phone = clip(
+        String(
+          pick(r, [
+            'Mobile / WhatsApp',
+            'mobile / whatsapp',
+            'Mobile / WhatsApp Number',
+            'phone',
+            'Phone',
+            'Mobile',
+            'Mobile Number',
+            'Phone Number',
+            'mobile',
+          ]) ?? ''
+        ),
+        32
+      );
+      const phoneDigits = phone.replace(/\D/g, '');
+      if (!fullName || !phone) {
+        skipped++;
+        continue;
+      }
+
+      const rawCode = clip(String(pick(r, ['patientCode', 'Patient ID', 'Patient Code', 'Code']) ?? ''), 40);
+      const rawUhid = clip(String(pick(r, ['uhid', 'UHID', 'Uhid']) ?? ''), 40);
+      const namePhoneKey = `${fullName.toLowerCase()}|${phoneDigits}`;
+
+      if (
+        existingNamePhones.has(namePhoneKey) ||
+        (rawCode && existingCodes.has(rawCode.toUpperCase())) ||
+        (rawUhid && existingUhids.has(rawUhid.toUpperCase()))
+      ) {
+        skipped++;
+        continue;
+      }
+
+      const validCustomCode = rawCode && /^[a-zA-Z0-9_-]{1,40}$/.test(rawCode) ? rawCode : '';
+      let patientCode = validCustomCode;
+      while (!patientCode || existingCodes.has(patientCode.toUpperCase())) {
+        maxPatSeq += 1;
+        patientCode = clip(`PAT-${year}-${String(maxPatSeq).padStart(3, '0')}`, 40);
+      }
+
+      let uhid = rawUhid;
+      while (!uhid || existingUhids.has(uhid.toUpperCase())) {
+        maxUhidSeq += 1;
+        uhid = clip(`UHID-${maxUhidSeq}`, 40);
+      }
+
+      existingNamePhones.add(namePhoneKey);
+      existingCodes.add(patientCode.toUpperCase());
+      existingUhids.add(uhid.toUpperCase());
+
+      const genderRaw = String(pick(r, ['gender', 'Gender', 'Sex']) ?? '').trim().toLowerCase();
+      const gender: Patient['gender'] =
+        genderRaw === 'female' || genderRaw === 'f'
+          ? 'Female'
+          : genderRaw === 'other' || genderRaw === 'o'
+          ? 'Other'
+          : 'Male';
+
+      const ageRaw = pick(r, ['age', 'Age']);
+      const ageNum = ageRaw !== undefined ? Number(String(ageRaw).replace(/[^\d.]/g, '')) : NaN;
+      const parsedAge = Number.isFinite(ageNum) && ageNum >= 0 && ageNum <= 130 ? Math.round(ageNum) : undefined;
+      const parsedDob = clip(normalizeDateStr(pick(r, ['dob', 'DOB', 'Date of Birth', 'Birth Date'])), 30);
+
+      const dob = parsedDob || (parsedAge !== undefined ? calcDobFromAge(parsedAge) : '');
+      const age = parsedAge !== undefined ? parsedAge : calcAgeFromDob(dob);
+
+      const altPhone = clip(String(pick(r, ['altPhone', 'Alt Phone', 'Alternate Phone']) ?? ''), 32);
+      const explicitWhatsapp = clip(String(pick(r, ['whatsapp', 'WhatsApp', 'WhatsApp Number']) ?? ''), 32);
+      const whatsapp = explicitWhatsapp || phone;
+      const email = clip(String(pick(r, ['email', 'Email', 'Email Address']) ?? ''), 160);
+      const address = clip(String(pick(r, ['address', 'Address']) ?? ''), 300);
+      const city = clip(String(pick(r, ['city', 'City']) ?? ''), 80);
+      const state = clip(String(pick(r, ['state', 'State']) ?? ''), 80);
+      const pinCode = clip(String(pick(r, ['pinCode', 'PIN Code', 'Pin Code', 'Pincode', 'PIN']) ?? ''), 20);
+      const bloodGroup = clip(String(pick(r, ['bloodGroup', 'Blood Group', 'Blood']) ?? ''), 12);
+      const emergencyContact = clip(String(pick(r, ['emergencyContact', 'Emergency Contact']) ?? ''), 120);
+      const guardianName = clip(
+        String(pick(r, ['Case Of', 'caseOf', 'case_of', 'C/O', 'c/o', 'Care Of', 'careOf', 'guardianName', 'Guardian Name', 'Guardian']) ?? ''),
+        120
+      );
+      const category = clip(String(pick(r, ['category', 'Category', 'Patient Category']) ?? 'General'), 40) || 'General';
+      const insuranceProvider = clip(String(pick(r, ['insuranceProvider', 'Insurance Provider']) ?? ''), 120);
+      const insurancePolicyNo = clip(String(pick(r, ['insurancePolicyNo', 'Policy Number', 'Insurance Policy No']) ?? ''), 80);
+      const allergies = clip(String(pick(r, ['allergies', 'Allergies', 'Known Allergies']) ?? ''), 800);
+      const existingConditions = clip(String(pick(r, ['existingConditions', 'Existing Conditions']) ?? ''), 1000);
+      const medicalHistory = clip(String(pick(r, ['medicalHistory', 'Medical History']) ?? ''), 2000);
+      const registrationDate =
+        clip(normalizeDateStr(pick(r, ['registrationDate', 'Registration Date', 'Reg Date'])) || todayStr(), 40) ||
+        todayStr();
+
+      const id = newId('pat');
+      await createRecord('patients', id, {
+        patientCode,
+        uhid,
+        fullName,
+        gender,
+        ...(age !== undefined ? { age } : {}),
+        ...(dob ? { dob } : {}),
+        phone,
+        ...(altPhone ? { altPhone } : {}),
+        whatsapp,
+        ...(email ? { email } : {}),
+        ...(address ? { address } : {}),
+        ...(city ? { city } : {}),
+        ...(state ? { state } : {}),
+        ...(pinCode ? { pinCode } : {}),
+        ...(bloodGroup ? { bloodGroup } : {}),
+        ...(emergencyContact ? { emergencyContact } : {}),
+        ...(guardianName ? { guardianName } : {}),
+        category,
+        ...(insuranceProvider ? { insuranceProvider } : {}),
+        ...(insurancePolicyNo ? { insurancePolicyNo } : {}),
+        ...(medicalHistory ? { medicalHistory } : {}),
+        ...(allergies ? { allergies } : {}),
+        ...(existingConditions ? { existingConditions } : {}),
+        registrationDate,
+        status: 'Active',
+        createdByName: clip(staff.name, 120),
+      });
+      added++;
+    }
+    if (added > 0) {
+      await logAudit(staff, 'IMPORT', 'patients', `Bulk imported ${added} patient record(s)${skipped > 0 ? ` (${skipped} skipped)` : ''}.`);
+    }
+    await refresh();
+    toast('success', `Imported ${added} patient(s)${skipped > 0 ? ` (${skipped} duplicate/incomplete skipped)` : ''}.`);
+  };
+
+  const handleConnectDrive = async (): Promise<boolean> => {
+    try {
+      await requestDriveAccessToken();
+      toast('success', 'Google Drive connected. New uploads and synced files will back up to your Drive folder.');
+      return true;
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-blocked') {
+        toast('error', 'The Google popup was blocked by your browser. Please allow popups for this site and try again.');
+      } else if (code === 'auth/popup-closed-by-user') {
+        toast('warning', 'Google Drive connection was cancelled.');
+      } else {
+        toast('error', err instanceof Error ? err.message : 'Unable to connect Google Drive.');
+      }
+      return false;
+    }
+  };
+
+  const uploadDocumentsForPatient = async (
+    p: Patient,
+    files: FileList | File[],
+    category: string,
+    description = '',
+    tags: string[] = [],
+    sourceLabel?: string
+  ) => {
+    if (!staff) return;
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    let driveCount = 0;
+    let localCount = 0;
+    let lastFallbackReason = '';
+
+    for (const file of list) {
+      const id = newId('doc');
+      const uploadRes = await uploadDocumentFile(id, file, p.fullName);
+      if (uploadRes.cloudSynced) {
+        driveCount++;
+      } else {
+        localCount++;
+        if (uploadRes.errorMessage) lastFallbackReason = uploadRes.errorMessage;
+      }
+      await createImmutableRecord('documents', id, {
+        patientId: p.id,
+        patientName: clip(p.fullName, 140),
+        fileName: clip(file.name, 200),
+        category: clip(category, 80),
+        tags: tags.slice(0, 10),
+        description: clip(description, 600),
+        fileType: clip(file.type || 'application/octet-stream', 100),
+        fileSizeLabel: clip(formatBytes(file.size), 40),
+        storageRef: clip(uploadRes.storageRef, 200),
+        uploadedBy: clip(staff.name, 120),
+        uploadedDate: todayStr(),
+        archived: false,
+      });
+    }
+
+    await logAudit(
+      staff,
+      'UPLOAD',
+      'documents',
+      `Uploaded ${list.length} file(s)${sourceLabel ? ` ${sourceLabel}` : ''} for ${p.fullName} (${driveCount} Google Drive, ${localCount} local).`
+    );
+    await refresh();
+
+    if (localCount === 0) {
+      toast('success', `Backed up ${driveCount} document(s) to Google Drive.`);
+    } else if (driveCount === 0) {
+      toast('warning', `Saved ${localCount} document(s) on this device. ${lastFallbackReason}`);
+    } else {
+      toast('success', `Backed up ${driveCount} to Google Drive; ${localCount} saved locally only.`);
+    }
+  };
+
+  const handleSyncDocumentToCloud = async (d: HospitalDocument) => {
+    if (!staff) return;
+    if (!getDriveAccessToken()) {
+      const ok = await handleConnectDrive();
+      if (!ok) return;
+    }
+    const res = await syncLocalFileToCloud(d.id, d.storageRef, d.fileName, d.fileType, d.patientName);
+    if (!res.cloudSynced) {
+      toast('error', res.errorMessage || 'Could not back up document to Google Drive.');
+      return;
+    }
+    await updateRecord('documents', d.id, { storageRef: clip(res.storageRef, 200) }, false);
+    await logAudit(staff, 'UPDATE', 'documents', `Backed up document ${d.fileName} to Google Drive.`, d.id);
+    await refresh();
+    toast('success', `Backed up "${d.fileName}" to Google Drive.`);
+  };
+
+  const handleSyncAllLocalToDrive = async () => {
+    if (!staff) return;
+    const localDocs = documents.filter((d) => !isDriveStorageRef(d.storageRef));
+    if (localDocs.length === 0) {
+      toast('info', 'All documents are already backed up to Google Drive.');
+      return;
+    }
+    if (!getDriveAccessToken()) {
+      const ok = await handleConnectDrive();
+      if (!ok) return;
+    }
+    let synced = 0;
+    let missingLocal = 0;
+    let failed = 0;
+    let lastError = '';
+    for (const d of localDocs) {
+      const res = await syncLocalFileToCloud(d.id, d.storageRef, d.fileName, d.fileType, d.patientName);
+      if (res.cloudSynced) {
+        await updateRecord('documents', d.id, { storageRef: clip(res.storageRef, 200) }, false);
+        synced++;
+      } else if (res.errorCode === 'local/missing') {
+        missingLocal++;
+      } else {
+        failed++;
+        if (res.errorMessage) lastError = res.errorMessage;
+        if (res.errorCode === 'drive/token-expired' || res.errorCode === 'drive/auth-required') {
+          break;
+        }
+      }
+    }
+    if (synced > 0) {
+      await logAudit(staff, 'UPDATE', 'documents', `Batch synced ${synced} local document(s) to Google Drive.`);
+      await refresh();
+    }
+    if (synced > 0 && failed === 0 && missingLocal === 0) {
+      toast('success', `Backed up ${synced} document(s) to Google Drive.`);
+    } else if (synced > 0) {
+      toast(
+        'warning',
+        `Backed up ${synced} to Google Drive${missingLocal ? ` · ${missingLocal} not found on this device` : ''}${failed ? ` · ${failed} failed` : ''}.`
+      );
+    } else if (missingLocal > 0 && failed === 0) {
+      toast('info', `No local files found on this device (${missingLocal} were uploaded from another device).`);
+    } else {
+      toast('error', lastError || 'Could not back up local files to Google Drive.');
+    }
+  };
+
+  const handleDeleteDocumentWithFeedback = async (d: HospitalDocument) => {
+    await removeRecord('documents', d.id);
+    const delRes = await deleteFileBlob(d.storageRef || d.id);
+    await refresh();
+    if (delRes.driveError) {
+      toast('warning', `Document removed from the app. ${delRes.driveError}`);
+    } else if (delRes.driveDeleted) {
+      toast('success', `"${d.fileName}" deleted from the app and Google Drive.`);
+    } else {
+      toast('success', `"${d.fileName}" removed.`);
+    }
+  };
+
   const handleImportDistributors = async (
     rows: Record<string, unknown>[],
     defaultType: 'Pharmacy' | 'Laboratory' | 'Both' = 'Pharmacy'
@@ -1776,27 +2149,89 @@ function HmsShell() {
 
           <div className="flex items-center gap-2 shrink-0">
             {isAdmin && (
-              <button
-                disabled={quickBackingUp}
-                onClick={async () => {
-                  setQuickBackingUp(true);
-                  try {
-                    const { payload, filesIncluded } = await downloadFullBackupZip(staff.name, staff.email, isAdmin);
-                    await logAudit(staff, 'BACKUP', 'settings', `Downloaded full day-close backup (${payload.totalRecords} records, ${filesIncluded} files).`);
-                    await refresh();
-                    toast('success', `Day-close backup saved (${payload.totalRecords} records, ${filesIncluded} files).`);
-                  } catch (err) {
-                    toast('error', err instanceof Error ? err.message : 'Backup download failed.');
-                  } finally {
-                    setQuickBackingUp(false);
+              <>
+                <div className="hidden xl:flex flex-col items-end leading-tight pr-1">
+                  <span className="text-[10px] font-medium uppercase tracking-wide text-[#64748B] dark:text-[#94A3B8]">
+                    Last Backup
+                  </span>
+                  <span className="text-[11px] font-mono tabular-nums text-[#0F172A] dark:text-[#E2E8F0]">
+                    {lastBackup?.localDisplay
+                      ? `${lastBackup.localDisplay}${lastBackup.destination === 'Google Drive' ? ' · Drive' : ''}`
+                      : lastBackup?.dateStr || 'Not saved yet'}
+                  </span>
+                </div>
+                <button
+                  disabled={savingDriveBackup || quickBackingUp}
+                  onClick={async () => {
+                    if (!driveConnected) {
+                      const ok = await handleConnectDrive();
+                      if (!ok) return;
+                    }
+                    setSavingDriveBackup(true);
+                    try {
+                      const res = await saveFullBackupToDrive(staff.name, staff.email, isAdmin);
+                      const colCount = Object.keys(res.payload.collections).length;
+                      await logAudit(
+                        staff,
+                        'BACKUP',
+                        'settings',
+                        `Saved full backup ${res.fileName} to Google Drive (${res.payload.totalRecords} records across ${colCount} modules, ${res.filesIncluded} files${res.filesMissing ? `, ${res.filesMissing} missing` : ''}).`
+                      );
+                      await refresh();
+                      if (res.filesMissing > 0) {
+                        toast(
+                          'warning',
+                          `Saved to Google Drive (${res.payload.totalRecords} records, ${res.filesIncluded} files). ${res.filesMissing} local-only file(s) not found on this device.`
+                        );
+                      } else {
+                        toast(
+                          'success',
+                          `Full backup saved to Google Drive (${res.payload.totalRecords} records across ${colCount} modules, ${res.filesIncluded} files).`
+                        );
+                      }
+                    } catch (err) {
+                      toast('error', err instanceof Error ? err.message : 'Google Drive backup failed.');
+                    } finally {
+                      setSavingDriveBackup(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F766E] hover:bg-[#115E59] text-white transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  title="Automatically save a complete .zip backup (all records & files) to Google Drive"
+                >
+                  <Cloud className="w-4 h-4" />
+                  <span className="hidden sm:inline">{savingDriveBackup ? 'Saving...' : 'Save to Drive'}</span>
+                </button>
+                <button
+                  disabled={quickBackingUp || savingDriveBackup}
+                  onClick={async () => {
+                    setQuickBackingUp(true);
+                    try {
+                      const { payload, filesIncluded, filesMissing, fileName } = await downloadFullBackupZip(staff.name, staff.email, isAdmin);
+                      const colCount = Object.keys(payload.collections).length;
+                      await logAudit(staff, 'BACKUP', 'settings', `Downloaded full backup ${fileName} (${payload.totalRecords} records across ${colCount} modules, ${filesIncluded} files${filesMissing ? `, ${filesMissing} missing` : ''}).`);
+                      await refresh();
+                      if (filesMissing > 0) {
+                        toast('warning', `Backup saved (${payload.totalRecords} records, ${filesIncluded} files). ${filesMissing} file(s) skipped — connect Google Drive to include Drive files.`);
+                      } else {
+                        toast('success', `Full backup saved (${payload.totalRecords} records across ${colCount} modules, ${filesIncluded} files).`);
+                      }
+                    } catch (err) {
+                      toast('error', err instanceof Error ? err.message : 'Backup download failed.');
+                    } finally {
+                      setQuickBackingUp(false);
+                    }
+                  }}
+                  className={`${btnSecondaryCls} px-3 sm:px-4`}
+                  title={
+                    lastBackup?.localDisplay || lastBackup?.dateStr === todayStr()
+                      ? `Last backup: ${lastBackup?.localDisplay || lastBackup?.dateStr} — click to download a complete up-to-the-second backup (.zip)`
+                      : 'Download complete full backup of all data & files up to right now (.zip)'
                   }
-                }}
-                className={`${btnSecondaryCls} hidden md:inline-flex`}
-                title={lastBackup?.dateStr === todayStr() ? 'Backed up today — click to save another copy' : 'Download full day-close recovery file (.zip)'}
-              >
-                <HardDriveDownload className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
-                <span>{quickBackingUp ? 'Backing up...' : 'Day-Close Backup'}</span>
-              </button>
+                >
+                  <HardDriveDownload className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
+                  <span className="hidden md:inline">{quickBackingUp ? 'Backing up...' : 'Full Backup'}</span>
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -1942,34 +2377,12 @@ function HmsShell() {
               onNewPrescription={(p) => { setIntentPatient(p); setSelectedPatientId(null); setActiveModule('prescriptions'); }}
               onOrderLab={(p) => { setIntentPatient(p); setSelectedPatientId(null); setActiveModule('laboratory'); }}
               onUploadDocument={async (p, files, cat) => {
-                for (const file of Array.from(files)) {
-                  const id = newId('doc');
-                  await saveFileBlob(id, file);
-                  await createImmutableRecord('documents', id, {
-                    patientId: p.id,
-                    patientName: p.fullName,
-                    fileName: file.name,
-                    category: cat,
-                    tags: [],
-                    description: '',
-                    fileType: file.type || 'application/octet-stream',
-                    fileSizeLabel: formatBytes(file.size),
-                    storageRef: id,
-                    uploadedBy: staff.name,
-                    uploadedDate: todayStr(),
-                    archived: false,
-                  });
-                }
-                await logAudit(staff, 'UPLOAD', 'documents', `Uploaded ${files.length} file(s) for ${p.fullName}.`);
-                await refresh();
-                toast('success', `Uploaded ${files.length} document(s).`);
+                await uploadDocumentsForPatient(p, files, cat);
               }}
-              onDeleteDocument={async (d) => {
-                await removeRecord('documents', d.id);
-                await deleteFileBlob(d.storageRef || d.id);
-                await refresh();
-                toast('success', 'Document removed.');
-              }}
+              onDeleteDocument={handleDeleteDocumentWithFeedback}
+              onSyncDocument={handleSyncDocumentToCloud}
+              driveConnected={driveConnected}
+              onConnectDrive={handleConnectDrive}
               canDeleteDoc={isAdmin}
               canSeeFinance={canSeeFinance}
             />
@@ -2051,9 +2464,14 @@ function HmsShell() {
                 toast('success', 'Patient deleted.');
               }}
               onOpenPatient={(id) => setSelectedPatientId(id)}
+              onImportPatients={handleImportPatients}
+              onNotify={(msg) => toast('success', msg)}
+              onError={(msg) => toast('error', msg)}
               canCreate={isAdmin ? hasPermission(staff, 'patients', 'create') : true}
               canEdit={isAdmin ? hasPermission(staff, 'patients', 'edit') : true}
               canDelete={isAdmin && hasPermission(staff, 'patients', 'delete')}
+              canExport={isAdmin ? (hasPermission(staff, 'patients', 'export') || hasPermission(staff, 'import_export', 'export')) : true}
+              canImport={isAdmin ? hasPermission(staff, 'patients', 'create') : true}
             />
           ) : activeModule === 'appointments' ? (
             <AppointmentsView
@@ -2208,35 +2626,9 @@ function HmsShell() {
                 );
               }}
               onUploadDocuments={async (p, files, cat, desc, tags) => {
-                const list = Array.from(files);
-                for (const file of list) {
-                  const id = newId('doc');
-                  await saveFileBlob(id, file);
-                  await createImmutableRecord('documents', id, {
-                    patientId: p.id,
-                    patientName: p.fullName.slice(0, 140),
-                    fileName: file.name.slice(0, 200),
-                    category: cat.slice(0, 80),
-                    tags: tags.slice(0, 10),
-                    description: desc.slice(0, 600),
-                    fileType: (file.type || 'application/octet-stream').slice(0, 100),
-                    fileSizeLabel: formatBytes(file.size).slice(0, 40),
-                    storageRef: id,
-                    uploadedBy: staff.name.slice(0, 120),
-                    uploadedDate: todayStr(),
-                    archived: false,
-                  });
-                }
-                await logAudit(staff, 'UPLOAD', 'documents', `Uploaded ${list.length} file(s) from appointment for ${p.fullName}.`);
-                await refresh();
-                toast('success', `Saved ${list.length} file(s) to patient record.`);
+                await uploadDocumentsForPatient(p, files, cat, desc, tags, 'from appointment');
               }}
-              onDeleteDocument={async (d) => {
-                await removeRecord('documents', d.id);
-                await deleteFileBlob(d.storageRef || d.id);
-                await refresh();
-                toast('success', 'Document deleted.');
-              }}
+              onDeleteDocument={handleDeleteDocumentWithFeedback}
               onOpenPatient={(id) => { if (accessMode !== 'pharmacy') setSelectedPatientId(id); }}
               canCreate={isAdmin ? hasPermission(staff, 'appointments', 'create') : true}
               canEdit={isAdmin ? hasPermission(staff, 'appointments', 'edit') : true}
@@ -2993,35 +3385,16 @@ function HmsShell() {
               documents={documents}
               patients={patients}
               onUpload={async (p, files, cat, desc, tags) => {
-                for (const file of Array.from(files)) {
-                  const id = newId('doc');
-                  await saveFileBlob(id, file);
-                  await createImmutableRecord('documents', id, {
-                    patientId: p.id,
-                    patientName: p.fullName,
-                    fileName: file.name,
-                    category: cat,
-                    tags: tags.slice(0, 10),
-                    description: desc,
-                    fileType: file.type || 'application/octet-stream',
-                    fileSizeLabel: formatBytes(file.size),
-                    storageRef: id,
-                    uploadedBy: staff.name,
-                    uploadedDate: todayStr(),
-                    archived: false,
-                  });
-                }
-                await refresh();
-                toast('success', `Uploaded ${files.length} document(s).`);
+                await uploadDocumentsForPatient(p, files, cat, desc, tags);
               }}
-              onDelete={async (d) => {
-                await removeRecord('documents', d.id);
-                await deleteFileBlob(d.storageRef || d.id);
-                await refresh();
-                toast('success', 'Document deleted.');
-              }}
+              onDelete={handleDeleteDocumentWithFeedback}
+              onSyncToCloud={handleSyncDocumentToCloud}
+              onSyncAllToDrive={handleSyncAllLocalToDrive}
+              driveConnected={driveConnected}
+              onConnectDrive={handleConnectDrive}
               onOpenPatient={(id) => setSelectedPatientId(id)}
               onNotify={(msg) => toast('success', msg)}
+              onError={(msg) => toast('error', msg)}
               canCreate={hasPermission(staff, 'documents', 'create')}
               canDelete={isAdmin}
             />
@@ -3161,71 +3534,138 @@ function HmsShell() {
               documents={documents}
               lastBackup={lastBackup}
               isAdmin={isAdmin}
+              driveConnected={driveConnected}
+              onConnectDrive={handleConnectDrive}
               currentStaffName={staff.name}
               currentStaffEmail={staff.email}
               consultationsCount={consultations.length}
               admissionsCount={admissions.length}
               expensesCount={expenses.length}
-              onClearPatientAndBillingData={async ({ includeExpenses }, onProgress) => {
+              doctorsCount={doctors.length}
+              wardsCount={wards.length}
+              labTestsCount={labTests.length}
+              closingsCount={counterClosings.length + hospitalCounterClosings.length}
+              relievingNotesCount={relievingNotes.length}
+              stockLogsCount={stockLogs.length}
+              notificationsCount={notifications.length}
+              onClearPatientAndBillingData={async (_options, onProgress) => {
                 if (!isAdmin) throw new Error('Only administrators can delete hospital data.');
-                const collections = [
+                const currentUid = auth.currentUser?.uid || staff.uid || staff.id;
+
+                const fullCollections = [
                   { name: 'patients', label: 'patients' },
+                  { name: 'doctors', label: 'doctors' },
                   { name: 'appointments', label: 'appointments' },
                   { name: 'consultations', label: 'OPD consultations' },
                   { name: 'prescriptions', label: 'prescriptions' },
                   { name: 'admissions', label: 'IPD admissions' },
+                  { name: 'wards', label: 'wards & beds' },
                   { name: 'labOrders', label: 'lab orders & reports' },
+                  { name: 'labTests', label: 'lab test master & packages' },
                   { name: 'documents', label: 'patient documents' },
                   { name: 'invoices', label: 'billing invoices' },
                   { name: 'pharmacySales', label: 'pharmacy sales' },
-                  ...(includeExpenses ? [{ name: 'expenses', label: 'hospital expenses' }] : []),
+                  { name: 'medicines', label: 'medicine inventory' },
+                  { name: 'distributors', label: 'distributors' },
+                  { name: 'pharmacyPurchases', label: 'distributor purchases & bills' },
+                  { name: 'expenses', label: 'all expenses & vouchers' },
+                  { name: 'pharmacyCounterClosings', label: 'pharmacy counter closings' },
+                  { name: 'hospitalCounterClosings', label: 'hospital counter closings' },
+                  { name: 'relievingNotes', label: 'relieving handover notes' },
+                  { name: 'stockLogs', label: 'medicine stock logs' },
+                  { name: 'notifications', label: 'notifications & alerts' },
+                  { name: 'staffInvites', label: 'staff invitations' },
                 ];
+
                 const details: Record<string, number> = {};
                 let deletedTotal = 0;
 
-                for (const col of collections) {
+                const wipeCollection = async (
+                  colName: string,
+                  label: string,
+                  shouldDelete?: (d: { id: string; data: () => Record<string, unknown> }) => boolean
+                ) => {
                   let colDeleted = 0;
                   while (true) {
-                    onProgress?.(`Deleting ${col.label} (${colDeleted} removed)...`);
-                    const snap = await getDocs(query(collection(db, col.name), limit(250)));
+                    onProgress?.(`Deleting ${label} (${colDeleted} removed)...`);
+                    const snap = await getDocs(query(collection(db, colName), limit(250)));
                     if (snap.empty) break;
+                    let deletedInPass = 0;
                     for (const d of snap.docs) {
-                      if (col.name === 'documents') {
+                      if (shouldDelete && !shouldDelete(d)) continue;
+                      if (colName === 'documents') {
                         try {
-                          await deleteFileBlob(d.id);
+                          const storageKey = String(d.data().storageRef || d.id);
+                          await deleteFileBlob(storageKey);
+                          if (storageKey !== d.id) await deleteFileBlob(d.id);
                         } catch {
                           // Best-effort local blob removal
                         }
                       }
-                      await deleteDoc(doc(db, col.name, d.id));
+                      await deleteDoc(doc(db, colName, d.id));
                       colDeleted += 1;
+                      deletedInPass += 1;
                       deletedTotal += 1;
                     }
-                    if (snap.size < 250) break;
+                    if (deletedInPass === 0 || snap.size < 250) break;
                   }
-                  details[col.name] = colDeleted;
+                  details[colName] = colDeleted;
+                };
+
+                for (const col of fullCollections) {
+                  await wipeCollection(col.name, col.label);
                 }
 
-                // Reset any beds that were marked Occupied by deleted admissions
-                onProgress?.('Resetting occupied ward beds...');
-                const wardSnap = await getDocs(query(collection(db, 'wards'), limit(200)));
-                for (const wd of wardSnap.docs) {
-                  const data = wd.data();
-                  if (data.status === 'Occupied' || data.patientId || data.admissionId) {
-                    await updateRecord('wards', wd.id, {
-                      status: 'Available',
-                      patientId: '',
-                      patientName: '',
-                      admissionId: '',
-                    });
+                // Delete all extra staff accounts except the signed-in admin (required by security rules to keep session active)
+                await wipeCollection('staff', 'extra staff profiles', (d) => d.id !== currentUid);
+
+                // Delete custom non-system role templates (system roles are protected by rules)
+                await wipeCollection('roles', 'custom role templates', (d) => d.data().isSystem === false);
+
+                // Delete all settings except Hospital Profile details (and keep lab auto-sync flag so empty lab tests aren't re-added on refresh)
+                await wipeCollection(
+                  'settings',
+                  'operational settings (keeping Hospital Profile)',
+                  (d) => d.id !== 'hospital-profile' && d.id !== 'lab-master-tests-v5'
+                );
+                try {
+                  await saveSetting('lab-master-tests-v5', { synced: true, skippedAfterWipe: true, date: todayStr() });
+                } catch {
+                  // Non-blocking flag write
+                }
+
+                // Clear operational browser cache keys
+                if (typeof window !== 'undefined' && window.localStorage) {
+                  try {
+                    const keysToRemove: string[] = [];
+                    for (let i = 0; i < window.localStorage.length; i += 1) {
+                      const k = window.localStorage.key(i);
+                      if (
+                        k &&
+                        (k.startsWith('slhdsc_counter_adj_') ||
+                          k.startsWith('pharmacy_pending_slhdsc_') ||
+                          k.startsWith('pharmacy_pending_exp_slhdsc_'))
+                      ) {
+                        keysToRemove.push(k);
+                      }
+                    }
+                    keysToRemove.forEach((k) => window.localStorage.removeItem(k));
+                  } catch {
+                    // Ignore storage restrictions
                   }
                 }
+
+                setSelectedPatientId(null);
+                setIntentPatient(null);
+                setLastBackup(null);
+                setWidgets(DEFAULT_WIDGETS);
+                setAlreadySeeded(false);
 
                 await logAudit(
                   staff,
                   'BULK_DELETE',
                   'settings',
-                  `Cleared ${deletedTotal} patient & billing record(s) (expenses ${includeExpenses ? 'included' : 'kept'}).`
+                  `Cleared ALL hospital, patient, billing, pharmacy, lab, inventory, master & distributor data (${deletedTotal} records), keeping only Hospital Profile details.`
                 );
                 await refresh();
                 return { deletedTotal, details };
@@ -3240,40 +3680,7 @@ function HmsShell() {
               }}
               onNotify={(msg) => toast('success', msg)}
               onError={(msg) => toast('error', msg)}
-              onImportPatients={async (rows) => {
-                const phones = new Set(patients.map((p) => p.phone.replace(/\D/g, '')));
-                let added = 0;
-                for (const r of rows) {
-                  const phone = clip(String(r.phone ?? r.Phone ?? r.Mobile ?? ''), 32);
-                  const fullName = clip(String(r.fullName ?? r['Full Name'] ?? r.name ?? r.Name ?? ''), 140);
-                  const phoneDigits = phone.replace(/\D/g, '');
-                  if (!fullName || !phone || (phoneDigits && phones.has(phoneDigits))) continue;
-                  if (phoneDigits) phones.add(phoneDigits);
-                  const id = newId('pat');
-                  const seq = String(patients.length + added + 1).padStart(3, '0');
-                  const genderRaw = String(r.gender ?? r.Gender ?? '').trim().toLowerCase();
-                  const gender = genderRaw === 'female' || genderRaw === 'f' ? 'Female' : genderRaw === 'other' ? 'Other' : 'Male';
-                  const ageNum = Number(r.age ?? r.Age);
-                  await createRecord('patients', id, {
-                    patientCode: clip(`PAT-2026-${seq}`, 40),
-                    uhid: clip(`UHID-${88100 + patients.length + added + 1}`, 40),
-                    fullName,
-                    gender,
-                    age: Number.isFinite(ageNum) && ageNum > 0 ? ageNum : undefined,
-                    phone,
-                    email: clip(String(r.email ?? r.Email ?? ''), 160),
-                    bloodGroup: clip(String(r.bloodGroup ?? r['Blood Group'] ?? ''), 12),
-                    city: clip(String(r.city ?? r.City ?? ''), 80),
-                    allergies: clip(String(r.allergies ?? r.Allergies ?? ''), 800),
-                    registrationDate: clip(todayStr(), 40),
-                    status: 'Active',
-                    createdByName: clip(staff.name, 120),
-                  });
-                  added++;
-                }
-                await refresh();
-                toast('success', `Imported ${added} new patient(s) (duplicates skipped).`);
-              }}
+              onImportPatients={handleImportPatients}
               onImportMedicines={handleImportMedicines}
               onImportDistributors={(rows) => handleImportDistributors(rows, 'Pharmacy')}
               canExport={isAdmin || hasPermission(staff, 'import_export', 'export')}

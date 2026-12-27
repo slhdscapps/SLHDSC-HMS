@@ -233,6 +233,7 @@ export function BillingView({
     const exp = { cash: 0, digital: 0 };
     const changeIn = { cash: 0, digital: 0 };
 
+    const invoicedLabOrderNos = new Set<string>();
     const invoicedLabSignatures = new Set<string>();
     const invoicedOpKeys = new Set<string>();
 
@@ -240,7 +241,12 @@ export function BillingView({
       if (inv.paymentStatus === 'Cancelled') continue;
       const sec = classifyHospitalSection(inv.category);
       if (sec === 'Lab') {
-        invoicedLabSignatures.add(`${inv.patientId}|${inv.date}|${Math.round(inv.totalAmount)}`);
+        const refs = (inv.notes || '').match(/LO-\d{4}-\d+/g);
+        if (refs && refs.length > 0) {
+          refs.forEach((r) => invoicedLabOrderNos.add(r));
+        } else {
+          invoicedLabSignatures.add(`${inv.patientId}|${inv.date}|${Math.round(inv.totalAmount)}`);
+        }
       } else if (sec === 'OP') {
         invoicedOpKeys.add(`${inv.patientId}|${inv.date}`);
       }
@@ -265,14 +271,15 @@ export function BillingView({
       }
     }
 
-    // Un-invoiced paid Lab orders today
+    // Un-invoiced paid Lab orders today — use exact order.paymentMode (not hardcoded Cash)
     for (const order of labOrders) {
       if (order.orderedDate !== today || order.reportStatus === 'Cancelled' || order.paymentStatus !== 'Paid') {
         continue;
       }
+      if (order.orderNo && invoicedLabOrderNos.has(order.orderNo)) continue;
       const sig = `${order.patientId}|${order.orderedDate}|${Math.round(order.price)}`;
       if (invoicedLabSignatures.has(sig)) continue;
-      lab.cash += Number(order.price) || 0;
+      addBucket(lab, order.paymentMode || 'Cash', Number(order.price) || 0, 1);
     }
 
     // Direct payments saved on Appointment Consolidated Bill today
@@ -337,11 +344,9 @@ export function BillingView({
         e.entryType === 'change_in' ||
         (e.category || '').toLowerCase().includes('change in');
       if (isChangeIn) {
-        if (e.paymentMode === 'Cash') changeIn.cash += amt;
-        else changeIn.digital += amt;
+        addBucket(changeIn, e.paymentMode, amt, 1);
       } else {
-        if (e.paymentMode === 'Cash') exp.cash += amt;
-        else exp.digital += amt;
+        addBucket(exp, e.paymentMode, amt, 1);
       }
     }
 
@@ -850,7 +855,7 @@ export function BillingView({
             <SummaryCard label="Total Hospital Expenses" value={formatCurrency(expenseSummary.total)} danger={expenseSummary.total > 0} />
             <SummaryCard label="Today's Hospital Expenses" value={formatCurrency(expenseSummary.todayTotal)} />
             <SummaryCard label="Cash Outflow" value={formatCurrency(expenseSummary.cashOut)} />
-            <SummaryCard label="UPI / Card / Bank Outflow" value={formatCurrency(expenseSummary.digitalOut)} />
+            <SummaryCard label="PhonePe / DMK Outflow" value={formatCurrency(expenseSummary.digitalOut)} />
           </div>
 
           {/* Filters */}
@@ -1285,7 +1290,7 @@ export function BillingView({
                 <tr className="bg-[#F8FAFC] dark:bg-[#0F172A] border-b border-[#E2E8F0] dark:border-[#1E293B] text-[#64748B] dark:text-[#94A3B8] text-left">
                   <th className="py-2 px-3 font-medium">Counter Head (Shift)</th>
                   <th className="py-2 px-3 font-medium text-right">Cash</th>
-                  <th className="py-2 px-3 font-medium text-right">UPI / Card / Bank</th>
+                  <th className="py-2 px-3 font-medium text-right">PhonePe / DMK</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F1F5F9] dark:divide-[#1E293B] font-mono tabular-nums">
