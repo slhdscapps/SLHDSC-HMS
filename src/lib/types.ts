@@ -295,7 +295,9 @@ export interface Consultation {
 
 export interface RxMedicineItem {
   name: string;
+  brandName?: string;
   genericName?: string;
+  composition?: string;
   dosage: string;
   frequency: string;
   duration: string;
@@ -336,6 +338,12 @@ export interface Prescription {
   revisionCount?: number;
   revisions?: RxRevision[];
   createdBy: string;
+  createdAt?: unknown;
+}
+
+export interface PharmacyClosedRxState {
+  closedIds: string[];
+  clearedBeforeMs: number;
 }
 
 export interface WardBed {

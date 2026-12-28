@@ -44,10 +44,14 @@ import {
   downloadLabReportPdf,
   downloadPharmacySalePdf,
   downloadPrescriptionPdf,
+  formatRxPrintInstructions,
+  getPrescriptionPrintBrandName,
   printCombinedLabReportPdf,
   printLabReportPdf,
+  printPrescriptionPdf,
 } from '../lib/pdf';
 import { fetchFileBlobWithStatus, isDriveStorageRef } from '../lib/docVault';
+import { cleanMedicineField } from './ui/MedicineSearchPicker';
 import {
   StatusText,
   btnPrimaryCls,
@@ -191,7 +195,7 @@ export function PatientDashboard({
         : calcAgeFromDob(cleanDob);
       const cleanPhone = familyForm.phone.trim();
       const newId = await onAddFamilyMember({
-        fullName: familyForm.fullName.trim(),
+        fullName: familyForm.fullName.trim().toUpperCase(),
         gender: familyForm.gender,
         ...(cleanAge !== undefined ? { age: cleanAge } : {}),
         ...(cleanDob ? { dob: cleanDob } : {}),
@@ -668,46 +672,63 @@ export function PatientDashboard({
           {pRx.length === 0 ? (
             <SimpleEmpty text="No prescriptions recorded yet." />
           ) : (
-            pRx.map((rx) => (
-              <div key={rx.id} className="bg-white dark:bg-[#111827] border border-[#E2E8F0] dark:border-[#1E293B] rounded-xl p-5">
-                <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-                  <div>
-                    <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9] font-mono tabular-nums">{rx.rxNumber} · {rx.doctorName}</h4>
-                    <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">{rx.date} · {rx.diagnosis}</p>
+            pRx.map((rx) => {
+              const linkedConsult = pCons.find(
+                (c) => (rx.consultationId && c.id === rx.consultationId) || (c.date === rx.date && c.doctorId === rx.doctorId)
+              );
+              return (
+                <div key={rx.id} className="bg-white dark:bg-[#111827] border border-[#E2E8F0] dark:border-[#1E293B] rounded-xl p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+                    <div>
+                      <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9] font-mono tabular-nums">{rx.rxNumber} · {rx.doctorName}</h4>
+                      <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">{rx.date} · {rx.diagnosis}</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button onClick={() => downloadPrescriptionPdf(rx, patient, undefined, undefined, linkedConsult)} className={btnGhostCls}>
+                        <Download className="w-3.5 h-3.5" /> PDF
+                      </button>
+                      <button onClick={() => printPrescriptionPdf(rx, patient, undefined, linkedConsult)} className={btnGhostCls}>
+                        <Printer className="w-3.5 h-3.5" /> Print
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button onClick={() => downloadPrescriptionPdf(rx, patient)} className={btnGhostCls}>
-                      <Download className="w-3.5 h-3.5" /> PDF
-                    </button>
-                    <button onClick={() => { downloadPrescriptionPdf(rx, patient); window.print(); }} className={btnGhostCls}>
-                      <Printer className="w-3.5 h-3.5" /> Print
-                    </button>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="border-b border-[#E2E8F0] dark:border-[#1E293B] text-left text-[#64748B] dark:text-[#94A3B8]">
+                          <th className="py-1.5 font-medium">Medicine</th>
+                          <th className="py-1.5 font-medium">Dosage</th>
+                          <th className="py-1.5 font-medium">Frequency</th>
+                          <th className="py-1.5 font-medium">Duration</th>
+                          <th className="py-1.5 font-medium">Qty</th>
+                          <th className="py-1.5 font-medium">Instructions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rx.medicines.map((m, idx) => {
+                          const combo = cleanMedicineField(m.composition) || cleanMedicineField(m.genericName);
+                          return (
+                            <tr key={idx} className="border-b border-[#F1F5F9] dark:border-[#1E293B] last:border-b-0">
+                              <td className="py-2 font-medium text-[#0F172A] dark:text-[#F1F5F9]">
+                                <div>{getPrescriptionPrintBrandName(m)}</div>
+                                {combo && (
+                                  <div className="text-[11px] font-normal text-[#64748B] dark:text-[#94A3B8]">{combo}</div>
+                                )}
+                              </td>
+                              <td className="py-2 text-[#475569] dark:text-[#CBD5E1]">{m.dosage}</td>
+                              <td className="py-2 text-[#475569] dark:text-[#CBD5E1]">{m.frequency}</td>
+                              <td className="py-2 text-[#475569] dark:text-[#CBD5E1]">{m.duration}</td>
+                              <td className="py-2 font-mono tabular-nums">{m.quantity}</td>
+                              <td className="py-2 text-[#64748B] dark:text-[#94A3B8]">{formatRxPrintInstructions(m)}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   </div>
                 </div>
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="border-b border-[#E2E8F0] dark:border-[#1E293B] text-left text-[#64748B] dark:text-[#94A3B8]">
-                      <th className="py-1.5 font-medium">Medicine</th>
-                      <th className="py-1.5 font-medium">Dosage</th>
-                      <th className="py-1.5 font-medium">Frequency</th>
-                      <th className="py-1.5 font-medium">Duration</th>
-                      <th className="py-1.5 font-medium">Instructions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rx.medicines.map((m, idx) => (
-                      <tr key={idx} className="border-b border-[#F1F5F9] dark:border-[#1E293B] last:border-b-0">
-                        <td className="py-2 font-medium text-[#0F172A] dark:text-[#F1F5F9]">{m.name}</td>
-                        <td className="py-2 text-[#475569] dark:text-[#CBD5E1]">{m.dosage}</td>
-                        <td className="py-2 text-[#475569] dark:text-[#CBD5E1]">{m.frequency}</td>
-                        <td className="py-2 text-[#475569] dark:text-[#CBD5E1]">{m.duration}</td>
-                        <td className="py-2 text-[#64748B] dark:text-[#94A3B8]">{m.foodTiming}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       )}
@@ -1034,13 +1055,23 @@ export function PatientDashboard({
             </div>
           )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <Field label="Full Name" required className="sm:col-span-2">
+            <Field label="Full Name (Capital Letters Only)" required className="sm:col-span-2">
               <input
                 type="text"
-                className={inputCls}
+                className={`${inputCls} uppercase`}
                 value={familyForm.fullName}
-                onChange={(e) => setFamilyForm((f) => ({ ...f, fullName: e.target.value }))}
-                placeholder="Enter family member name"
+                onChange={(e) => {
+                  const el = e.currentTarget;
+                  const pos = el.selectionStart;
+                  const upper = el.value.toUpperCase();
+                  setFamilyForm((f) => ({ ...f, fullName: upper }));
+                  requestAnimationFrame(() => {
+                    if (document.activeElement === el && pos !== null) {
+                      el.setSelectionRange(pos, pos);
+                    }
+                  });
+                }}
+                placeholder="ENTER FAMILY MEMBER NAME"
                 autoFocus
               />
             </Field>

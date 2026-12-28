@@ -41,6 +41,7 @@ import {
   LineItem,
   Medicine,
   Patient,
+  PharmacyClosedRxState,
   PharmacyCounterClosing,
   PharmacyPurchase,
   PharmacySale,
@@ -86,6 +87,7 @@ import {
 import { CashDenominationCounter } from '../ui/CashDenominationCounter';
 import {
   Modal,
+  ConfirmDialog,
   Field,
   StatusText,
   SectionHeader,
@@ -96,7 +98,13 @@ import {
   formatCurrency,
 } from '../ui/Primitives';
 import { PatientSearchPicker } from '../ui/PatientSearchPicker';
-import { MedicineSearchPicker, formatMedicineName, matchMedicineQuery } from '../ui/MedicineSearchPicker';
+import {
+  MedicineSearchPicker,
+  cleanMedicineField,
+  formatMedicineName,
+  getMedicineCombination,
+  matchMedicineQuery,
+} from '../ui/MedicineSearchPicker';
 
 type Tab = 'overview' | 'expenses' | 'pos' | 'inventory' | 'purchases' | 'distributors' | 'alerts' | 'sales' | 'audit' | 'staff';
 
@@ -174,6 +182,8 @@ interface Props {
   initialTab?: Tab;
   initialFullScreen?: boolean;
   onTabChange?: (tab: Tab) => void;
+  closedPendingRx?: PharmacyClosedRxState;
+  onUpdateClosedPendingRx?: (next: PharmacyClosedRxState) => Promise<void>;
 }
 
 export function PharmacyView({
@@ -185,6 +195,8 @@ export function PharmacyView({
   invoices = [],
   patients,
   prescriptions = [],
+  closedPendingRx = { closedIds: [], clearedBeforeMs: 0 },
+  onUpdateClosedPendingRx,
   stockLogs,
   counterClosings = [],
   staffName,
@@ -368,6 +380,13 @@ export function PharmacyView({
   const [loadedRxId, setLoadedRxId] = useState<string | null>(null);
   const [rxQueueOpen, setRxQueueOpen] = useState(true);
   const [rxQueueSearch, setRxQueueSearch] = useState('');
+  const [localClosedRxState, setLocalClosedRxState] = useState<PharmacyClosedRxState>(closedPendingRx);
+  useEffect(() => {
+    setLocalClosedRxState(closedPendingRx);
+  }, [closedPendingRx]);
+  const [clearPendingRxConfirmOpen, setClearPendingRxConfirmOpen] = useState(false);
+  const [clearingPendingRx, setClearingPendingRx] = useState(false);
+  const [closingSingleRxId, setClosingSingleRxId] = useState<string | null>(null);
   const [rxLoadNotice, setRxLoadNotice] = useState<{
     rxNumber: string;
     loaded: number;
@@ -1221,10 +1240,43 @@ export function PharmacyView({
     return set;
   }, [sales]);
 
+  const getRxCreatedTimeMs = (rx: Prescription): number => {
+    const raw = rx.createdAt;
+    if (!raw) return 0;
+    if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+    if (typeof raw === 'object') {
+      const ts = raw as { toMillis?: () => number; seconds?: number; nanoseconds?: number };
+      if (typeof ts.toMillis === 'function') {
+        const ms = ts.toMillis();
+        return Number.isFinite(ms) ? ms : 0;
+      }
+      if (typeof ts.seconds === 'number' && Number.isFinite(ts.seconds)) {
+        return Math.round(ts.seconds * 1000 + (Number(ts.nanoseconds) || 0) / 1e6);
+      }
+    }
+    if (typeof raw === 'string') {
+      const parsed = Date.parse(raw);
+      return Number.isFinite(parsed) ? parsed : 0;
+    }
+    return 0;
+  };
+
+  const closedRxIdSet = useMemo(() => new Set(localClosedRxState.closedIds || []), [localClosedRxState.closedIds]);
+  const clearedRxBeforeMs = localClosedRxState.clearedBeforeMs || 0;
+
+  const unclosedPendingRxList = useMemo(() => {
+    return prescriptions.filter((rx) => {
+      if ((rx.medicines?.length || 0) === 0 || dispensedRxIds.has(rx.id)) return false;
+      if (closedRxIdSet.has(rx.id)) return false;
+      const rxTime = getRxCreatedTimeMs(rx);
+      if (clearedRxBeforeMs > 0 && rxTime > 0 && rxTime <= clearedRxBeforeMs) return false;
+      return true;
+    });
+  }, [prescriptions, dispensedRxIds, closedRxIdSet, clearedRxBeforeMs]);
+
   const pendingPrescriptions = useMemo(() => {
     const q = rxQueueSearch.trim().toLowerCase();
-    return prescriptions
-      .filter((rx) => (rx.medicines?.length || 0) > 0 && !dispensedRxIds.has(rx.id))
+    return unclosedPendingRxList
       .filter((rx) => {
         if (!q) return true;
         return `${rx.rxNumber} ${rx.patientName} ${rx.patientCode || ''} ${rx.doctorName} ${rx.date}`
@@ -1242,7 +1294,66 @@ export function PharmacyView({
           matchedCount === totalCount ? 'Ready' : matchedCount > 0 ? 'Partial' : 'Out of Stock';
         return { rx, matchedCount, totalCount, status };
       });
-  }, [prescriptions, dispensedRxIds, rxQueueSearch, medicines]);
+  }, [unclosedPendingRxList, rxQueueSearch, medicines]);
+
+  const handleCloseSinglePendingRx = async (rx: Prescription) => {
+    setClosingSingleRxId(rx.id);
+    const prev = localClosedRxState;
+    const nextIds = Array.from(new Set([...(prev.closedIds || []), rx.id])).slice(-450);
+    const nextState: PharmacyClosedRxState = {
+      closedIds: nextIds,
+      clearedBeforeMs: prev.clearedBeforeMs || 0,
+    };
+    setLocalClosedRxState(nextState);
+    if (loadedRxId === rx.id) {
+      setLoadedRxId(null);
+      setRxLoadNotice(null);
+    }
+    try {
+      await onUpdateClosedPendingRx?.(nextState);
+      onNotify?.(`Closed ${rx.rxNumber} from pending prescriptions queue.`);
+    } catch (err) {
+      setLocalClosedRxState(prev);
+      onError?.(err instanceof Error ? err.message : 'Unable to close pending prescription.');
+    } finally {
+      setClosingSingleRxId(null);
+    }
+  };
+
+  const handleClearAllPendingRx = async () => {
+    setClearingPendingRx(true);
+    const prev = localClosedRxState;
+    let maxServerMs = prev.clearedBeforeMs || 0;
+    const idSet = new Set(prev.closedIds || []);
+    for (const rx of unclosedPendingRxList) {
+      const ts = getRxCreatedTimeMs(rx);
+      if (ts > 0) {
+        if (ts > maxServerMs) maxServerMs = ts;
+      } else {
+        idSet.add(rx.id);
+      }
+    }
+    const nextState: PharmacyClosedRxState = {
+      closedIds: Array.from(idSet).slice(-450),
+      clearedBeforeMs: maxServerMs,
+    };
+    setLocalClosedRxState(nextState);
+    setClearPendingRxConfirmOpen(false);
+    if (loadedRxId && unclosedPendingRxList.some((r) => r.id === loadedRxId)) {
+      setLoadedRxId(null);
+      setRxLoadNotice(null);
+    }
+    setRxQueueSearch('');
+    try {
+      await onUpdateClosedPendingRx?.(nextState);
+      onNotify?.('Cleared all pending OPD prescriptions from the queue.');
+    } catch (err) {
+      setLocalClosedRxState(prev);
+      onError?.(err instanceof Error ? err.message : 'Unable to clear pending prescriptions.');
+    } finally {
+      setClearingPendingRx(false);
+    }
+  };
 
   const loadedRx = useMemo(
     () => (loadedRxId ? prescriptions.find((rx) => rx.id === loadedRxId) || null : null),
@@ -4120,7 +4231,7 @@ export function PharmacyView({
           )}
 
           {/* Pending OPD Prescriptions Queue */}
-          {(pendingPrescriptions.length > 0 || loadedRx || rxLoadNotice) && (
+          {(unclosedPendingRxList.length > 0 || loadedRx || rxLoadNotice) && (
             <div className="rounded-xl border border-[#CBD5E1] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#0F172A]/70 overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-[#E2E8F0] dark:border-[#1E293B]">
                 <button
@@ -4133,7 +4244,7 @@ export function PharmacyView({
                   {rxQueueOpen ? <ChevronUp className="w-3.5 h-3.5 text-[#64748B]" /> : <ChevronDown className="w-3.5 h-3.5 text-[#64748B]" />}
                 </button>
                 <div className="flex flex-wrap items-center gap-2">
-                  {rxQueueOpen && pendingPrescriptions.length > 2 && (
+                  {rxQueueOpen && unclosedPendingRxList.length > 2 && (
                     <input
                       value={rxQueueSearch}
                       onChange={(e) => setRxQueueSearch(e.target.value)}
@@ -4156,6 +4267,29 @@ export function PharmacyView({
                         <X className="w-3 h-3" />
                       </button>
                     </span>
+                  )}
+                  {unclosedPendingRxList.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={clearingPendingRx}
+                      onClick={() => setClearPendingRxConfirmOpen(true)}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-red-200 dark:border-[#DC2626]/40 bg-white dark:bg-[#111827] text-[#B91C1C] dark:text-[#FCA5A5] hover:bg-red-50 dark:hover:bg-[#DC2626]/15 transition-colors cursor-pointer disabled:opacity-50"
+                      title="Clear all current pending OPD prescriptions from this queue"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      {clearingPendingRx ? 'Clearing...' : 'Clear All'}
+                    </button>
+                  )}
+                  {rxQueueOpen && (
+                    <button
+                      type="button"
+                      onClick={() => setRxQueueOpen(false)}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-[#E2E8F0] dark:border-[#334155] bg-white dark:bg-[#111827] text-[#475569] dark:text-[#CBD5E1] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] transition-colors cursor-pointer"
+                      title="Close Pending OPD Prescriptions panel"
+                    >
+                      <X className="w-3 h-3" />
+                      Close
+                    </button>
                   )}
                 </div>
               </div>
@@ -4203,9 +4337,21 @@ export function PharmacyView({
                         <div className="space-y-1">
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-mono text-[11px] font-semibold text-[#0F766E] dark:text-[#2DD4BF]">{rx.rxNumber}</span>
-                            <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${badgeCls}`}>
-                              {status} · {matchedCount}/{totalCount}
-                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${badgeCls}`}>
+                                {status} · {matchedCount}/{totalCount}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={closingSingleRxId === rx.id || clearingPendingRx}
+                                onClick={() => handleCloseSinglePendingRx(rx)}
+                                className="p-0.5 rounded text-[#64748B] dark:text-[#94A3B8] hover:text-[#B91C1C] dark:hover:text-[#FCA5A5] hover:bg-red-50 dark:hover:bg-[#DC2626]/15 transition-colors cursor-pointer disabled:opacity-50"
+                                title={`Close ${rx.rxNumber} from pending queue`}
+                                aria-label={`Close ${rx.rxNumber}`}
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
                           <div className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] truncate">{rx.patientName}</div>
                           <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8] truncate">
@@ -4227,6 +4373,11 @@ export function PharmacyView({
                       </div>
                     );
                   })}
+                </div>
+              )}
+              {rxQueueOpen && unclosedPendingRxList.length > 0 && pendingPrescriptions.length === 0 && (
+                <div className="px-3.5 py-3 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                  No pending OPD prescriptions match "{rxQueueSearch}".
                 </div>
               )}
             </div>
@@ -4370,16 +4521,21 @@ export function PharmacyView({
                         <div className="min-w-0 space-y-0.5">
                           <div className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] flex flex-wrap items-center gap-x-2 gap-y-0.5">
                             <span className="truncate">
-                              {m.brandName ? (
-                                <>
-                                  <span>{m.brandName}</span>
-                                  {m.name && m.name.trim().toLowerCase() !== m.brandName.trim().toLowerCase() && (
-                                    <span className="font-normal text-[#475569] dark:text-[#CBD5E1]"> · {m.name}</span>
-                                  )}
-                                </>
-                              ) : (
-                                m.name
-                              )}
+                              {(() => {
+                                const brand = cleanMedicineField(m.brandName);
+                                const drug = cleanMedicineField(m.name) || m.name;
+                                if (brand) {
+                                  return (
+                                    <>
+                                      <span>{brand}</span>
+                                      {drug && drug.toLowerCase() !== brand.toLowerCase() && (
+                                        <span className="font-normal text-[#475569] dark:text-[#CBD5E1]"> · {drug}</span>
+                                      )}
+                                    </>
+                                  );
+                                }
+                                return drug;
+                              })()}
                             </span>
                             {packLabel && (
                               <span className="text-[10px] font-mono font-normal text-[#64748B] dark:text-[#94A3B8]">[{packLabel}{ps > 1 ? ` · ${ps}u` : ''}]</span>
@@ -4402,10 +4558,10 @@ export function PharmacyView({
                             <span className={`font-mono ${m.stockQty <= 0 ? 'text-[#DC2626] dark:text-[#F87171] font-semibold' : lowStock ? 'text-[#B45309] dark:text-[#FBBF24] font-semibold' : 'text-[#047857] dark:text-[#34D399] font-medium'}`}>
                               Stock: {m.stockQty} Pk{(m.looseQty ?? 0) > 0 ? ` + ${m.looseQty} Ls` : ''}
                             </span>
-                            {m.composition || m.genericName ? (
+                            {getMedicineCombination(m) ? (
                               <>
                                 <span className="text-[#CBD5E1] dark:text-[#475569]">·</span>
-                                <span className="text-[#64748B] dark:text-[#94A3B8] truncate max-w-[260px]">{m.composition || m.genericName}</span>
+                                <span className="text-[#64748B] dark:text-[#94A3B8] truncate max-w-[260px]">{getMedicineCombination(m)}</span>
                               </>
                             ) : null}
                           </div>
@@ -5049,16 +5205,21 @@ export function PharmacyView({
                               className="text-left text-[#0F172A] dark:text-[#F1F5F9] font-semibold hover:text-[#0F766E] dark:hover:text-[#5EEAD4] hover:underline cursor-pointer transition-colors block"
                               title="Click to Edit or Add New Batch"
                             >
-                              {m.brandName || m.name || '-'}
+                              {cleanMedicineField(m.brandName) || cleanMedicineField(m.name) || m.name || '-'}
                             </button>
                             <div
                               className="text-[11px] font-normal text-[#64748B] dark:text-[#94A3B8] truncate max-w-[240px]"
-                              title={[m.name, m.composition || m.genericName || m.category, m.medicineCode].filter(Boolean).join(' · ')}
+                              title={[cleanMedicineField(m.name), getMedicineCombination(m) || m.category, m.medicineCode].filter(Boolean).join(' · ')}
                             >
-                              {m.brandName ? m.name : ''}
-                              {m.brandName && (m.composition || m.genericName || m.category) ? ' · ' : ''}
-                              {m.composition || m.genericName || m.category}
-                              {m.medicineCode ? ` · ${m.medicineCode}` : ''}
+                              {[
+                                cleanMedicineField(m.brandName) && cleanMedicineField(m.name) && cleanMedicineField(m.name).toLowerCase() !== cleanMedicineField(m.brandName).toLowerCase()
+                                  ? cleanMedicineField(m.name)
+                                  : '',
+                                getMedicineCombination(m) || m.category,
+                                m.medicineCode || '',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
                             </div>
                           </td>
                           <td className="py-2.5 px-2.5 font-mono text-right tabular-nums whitespace-nowrap">
@@ -6052,9 +6213,9 @@ export function PharmacyView({
 
             const payload: Partial<Medicine> = {
               name: (medForm.name || '').trim().slice(0, 160),
-              composition: (medForm.composition || '').trim().slice(0, 240),
-              genericName: (medForm.genericName || medForm.composition || '').trim().slice(0, 160),
-              brandName: (medForm.brandName || '').trim().slice(0, 120),
+              composition: cleanMedicineField(medForm.composition).slice(0, 240),
+              genericName: (cleanMedicineField(medForm.genericName) || cleanMedicineField(medForm.composition)).slice(0, 160),
+              brandName: cleanMedicineField(medForm.brandName).slice(0, 120),
               category: (medForm.category || 'Tablets').trim().slice(0, 80),
               manufacturer: (medForm.manufacturer || '').trim().slice(0, 120),
               mfgDate: (medForm.mfgDate || '').trim().slice(0, 40),
@@ -8191,6 +8352,16 @@ export function PharmacyView({
           </div>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={clearPendingRxConfirmOpen}
+        title="Clear All Pending OPD Prescriptions?"
+        message={`This will clear all ${unclosedPendingRxList.length} pending OPD prescription(s) from the Pharmacy queue. The original prescription records will remain safe in the Prescriptions module, and any new OPD prescriptions added afterward will still appear here.`}
+        confirmLabel="Clear All"
+        danger
+        onConfirm={handleClearAllPendingRx}
+        onCancel={() => setClearPendingRxConfirmOpen(false)}
+      />
     </div>
   );
 }

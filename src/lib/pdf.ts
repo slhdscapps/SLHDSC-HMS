@@ -2,6 +2,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
   Appointment,
+  Consultation,
   DEFAULT_BRANDING,
   Distributor,
   Doctor,
@@ -15,6 +16,7 @@ import {
   PharmacyPurchase,
   PharmacySale,
   Prescription,
+  RxMedicineItem,
   SplitPayment,
 } from './types';
 
@@ -79,7 +81,7 @@ function drawLetterhead(doc: jsPDF, title: string, entity: EntityBranding): numb
   const centerX = pageW / 2;
   const contentW = pageW - margin * 2;
   const [r, g, b] = hexToRgb(entity.accentColor);
-  const topOffset = Math.max(0, Math.min(60, entity.topMarginMm || 0));
+  const topOffset = Math.max(0, Math.min(90, entity.topMarginMm || 0));
   const rawLogoSize = Math.max(10, Math.min(34, entity.logoSizeMm || 18));
   const logoSize = isCompact ? Math.min(rawLogoSize, 14) : rawLogoSize;
   const rawTitlePt = Math.max(10, Math.min(20, entity.headerFontSizePt || 14));
@@ -395,20 +397,60 @@ export function downloadSampleLetterheadPdf(
   doc.save(`Letterhead_Sample_${kind}.pdf`);
 }
 
-export function downloadPrescriptionPdf(rx: Prescription, patient?: Patient, override?: EntityBranding) {
+export function getPrescriptionPrintBrandName(
+  m: Pick<RxMedicineItem, 'name' | 'brandName'>
+): string {
+  const rawBrand = (m.brandName || '').trim();
+  const isPlaceholder = /^(nil|nill|none|na|n\/a|null|-+|--|\.)$/i.test(rawBrand);
+  if (rawBrand && !isPlaceholder) return rawBrand;
+  const raw = (m.name || '').trim();
+  const sepIdx = raw.indexOf(' · ');
+  if (sepIdx > 0) return raw.slice(0, sepIdx).trim();
+  const parenIdx = raw.indexOf(' (');
+  if (parenIdx > 0) return raw.slice(0, parenIdx).trim();
+  return raw;
+}
+
+export function formatRxPrintInstructions(
+  m: Pick<RxMedicineItem, 'foodTiming' | 'instructions'>
+): string {
+  const timing = (m.foodTiming || '').trim();
+  const extra = (m.instructions || '').trim();
+  if (!timing && !extra) return '-';
+  if (!timing) return extra;
+  if (!extra) return timing;
+  if (timing.toLowerCase() === extra.toLowerCase()) return timing;
+  if (extra.toLowerCase().includes(timing.toLowerCase())) return extra;
+  return `${timing} · ${extra}`;
+}
+
+export function downloadPrescriptionPdf(
+  rx: Prescription,
+  patient?: Patient,
+  override?: EntityBranding,
+  doctor?: Doctor,
+  consultation?: Consultation
+) {
   const entity = override || activeBranding.hospital;
   const [r, g, b] = hexToRgb(entity.accentColor);
-  const doc = new jsPDF({ format: 'a4' });
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const startY = drawLetterhead(doc, 'Prescription', entity);
+
+  const docQuals = rx.doctorQualifications || doctor?.qualifications || '';
+  const docReg = rx.doctorRegNo || doctor?.regNumber || '';
 
   doc.setFontSize(9.5);
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
   doc.text(`Patient: ${rx.patientName}`, 14, startY + 2);
   doc.setFont('helvetica', 'normal');
-  doc.text(`Patient ID: ${rx.patientCode || patient?.patientCode || rx.patientId}`, 14, startY + 8);
+  doc.text(
+    `Patient ID: ${rx.patientCode || patient?.patientCode || rx.patientId}${patient?.uhid ? `   |   UHID: ${patient.uhid}` : ''}`,
+    14,
+    startY + 8
+  );
   if (patient) {
-    doc.text(`Age / Gender: ${patient.age ?? '-'} / ${patient.gender}   |   Phone: ${patient.phone}`, 14, startY + 14);
+    doc.text(`Age / Gender: ${patient.age ?? '-'} / ${patient.gender}   |   Phone: ${patient.phone || '-'}`, 14, startY + 14);
   }
 
   doc.setFont('helvetica', 'bold');
@@ -416,71 +458,272 @@ export function downloadPrescriptionPdf(rx: Prescription, patient?: Patient, ove
   doc.setFont('helvetica', 'normal');
   doc.text(`Date: ${rx.date}`, 196, startY + 8, { align: 'right' });
   doc.text(`Doctor: ${rx.doctorName}`, 196, startY + 14, { align: 'right' });
-  if (rx.doctorQualifications || rx.doctorRegNo) {
+  if (docQuals || docReg) {
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text(`${rx.doctorQualifications || ''}  ${rx.doctorRegNo ? 'Reg: ' + rx.doctorRegNo : ''}`.trim(), 196, startY + 19, {
+    doc.text(`${docQuals}  ${docReg ? `Reg: ${docReg}` : ''}`.trim(), 196, startY + 19, {
       align: 'right',
     });
   }
 
-  doc.setDrawColor(226, 232, 240);
-  doc.line(14, startY + 23, 196, startY + 23);
-
-  let y = startY + 30;
-  doc.setFontSize(9.5);
-  doc.setTextColor(15, 23, 42);
-  if (rx.symptoms) {
+  let curY = startY + 22;
+  const v = consultation?.vitals;
+  const vitalsParts = v
+    ? [
+        v.bp ? `BP: ${v.bp}` : '',
+        v.pulse ? `Pulse: ${v.pulse}` : '',
+        v.temp ? `Temp: ${v.temp}` : '',
+        v.spo2 ? `SpO2: ${v.spo2}` : '',
+        v.weight ? `Wt: ${v.weight}` : '',
+      ].filter(Boolean)
+    : [];
+  if (vitalsParts.length > 0) {
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.rect(14, curY, 182, 7.5, 'FD');
     doc.setFont('helvetica', 'bold');
-    doc.text('Symptoms:', 14, y);
-    doc.setFont('helvetica', 'normal');
-    doc.text(rx.symptoms, 38, y, { maxWidth: 156 });
-    y += 9;
+    doc.setFontSize(7.8);
+    doc.setTextColor(51, 65, 85);
+    doc.text(`Vitals:   ${vitalsParts.join('   |   ')}`, 17, curY + 5);
+    curY += 10.5;
+  } else {
+    doc.setDrawColor(203, 213, 225);
+    doc.line(14, curY, 196, curY);
+    curY += 4;
   }
-  doc.setFont('helvetica', 'bold');
-  doc.text('Diagnosis:', 14, y);
+
+  // Dedicated Letterhead Boxes: Complaints (Left) & Diagnosis (Right)
+  const colW = 89;
+  const complaintsText = (rx.symptoms || consultation?.symptoms || '-').trim() || '-';
+  const diagnosisText = (rx.diagnosis || consultation?.diagnosis || '-').trim() || '-';
   doc.setFont('helvetica', 'normal');
-  doc.text(rx.diagnosis, 38, y, { maxWidth: 156 });
-  y += 10;
+  doc.setFontSize(8.8);
+  const compLines = doc.splitTextToSize(complaintsText, colW - 6);
+  const diagLines = doc.splitTextToSize(diagnosisText, colW - 6);
+  const boxH = Math.max(20, Math.max(compLines.length, diagLines.length) * 4.3 + 9.5);
+
+  doc.setDrawColor(203, 213, 225);
+  doc.setFillColor(248, 250, 252);
+  doc.rect(14, curY, colW, 6.2, 'FD');
+  doc.rect(14, curY, colW, boxH, 'D');
+  doc.rect(107, curY, colW, 6.2, 'FD');
+  doc.rect(107, curY, colW, boxH, 'D');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.8);
+  doc.setTextColor(r, g, b);
+  doc.text('COMPLAINTS', 17, curY + 4.3);
+  doc.text('DIAGNOSIS', 110, curY + 4.3);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.8);
+  doc.setTextColor(15, 23, 42);
+  doc.text(compLines, 17, curY + 10.8);
+  doc.text(diagLines, 110, curY + 10.8);
+
+  curY += boxH + 6;
+
+  // Dedicated Letterhead Section: Rx Prescription
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(r, g, b);
+  doc.text('Rx  PRESCRIPTION', 14, curY);
 
   autoTable(doc, {
-    startY: y,
+    startY: curY + 3,
+    margin: { left: 14, right: 14 },
     head: [['Medicine', 'Dosage', 'Frequency', 'Duration', 'Qty', 'Instructions']],
     body: rx.medicines.map((m) => [
-      `${m.name}${m.genericName ? `\n(${m.genericName})` : ''}`,
-      m.dosage,
-      m.frequency,
-      m.duration,
-      String(m.quantity),
-      `${m.foodTiming}${m.instructions ? ' — ' + m.instructions : ''}`,
+      getPrescriptionPrintBrandName(m),
+      m.dosage || '-',
+      m.frequency || '-',
+      m.duration || '-',
+      String(m.quantity ?? '-'),
+      formatRxPrintInstructions(m),
     ]),
-    headStyles: { fillColor: [r, g, b], textColor: 255, fontSize: 8.5 },
-    bodyStyles: { fontSize: 8.5, textColor: [15, 23, 42] },
+    headStyles: { fillColor: [r, g, b], textColor: 255, fontSize: 8.5, fontStyle: 'bold' },
+    bodyStyles: { fontSize: 8.8, textColor: [15, 23, 42] },
+    columnStyles: {
+      0: { fontStyle: 'bold', cellWidth: 46 },
+      4: { halign: 'center', cellWidth: 14 },
+    },
     alternateRowStyles: { fillColor: [248, 250, 252] },
   });
 
-  const finalY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || y + 30) + 10;
+  let finalY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || curY + 30) + 8;
 
   if (rx.labTestsRecommended && rx.labTestsRecommended.length > 0) {
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9.5);
-    doc.text('Recommended Lab Tests:', 14, finalY);
+    doc.setFontSize(9);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Investigations Advised:', 14, finalY);
     doc.setFont('helvetica', 'normal');
-    doc.text(rx.labTestsRecommended.join(', '), 14, finalY + 6, { maxWidth: 180 });
+    const labLines = doc.splitTextToSize(rx.labTestsRecommended.join(', '), 180);
+    doc.text(labLines, 14, finalY + 5);
+    finalY += 8 + labLines.length * 4.2;
   }
 
   if (rx.instructions) {
-    const iy = rx.labTestsRecommended?.length ? finalY + 18 : finalY;
     doc.setFont('helvetica', 'bold');
-    doc.text('Advice / Instructions:', 14, iy);
+    doc.setFontSize(9);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Advice / Special Instructions:', 14, finalY);
     doc.setFont('helvetica', 'normal');
-    doc.text(rx.instructions, 14, iy + 6, { maxWidth: 180 });
+    const instLines = doc.splitTextToSize(rx.instructions, 180);
+    doc.text(instLines, 14, finalY + 5);
   }
 
   const leftNote = rx.followUpDate ? `Follow-up Date: ${rx.followUpDate}` : undefined;
   drawFooter(doc, { ...entity, signatureLabel: `${rx.doctorName} · ${entity.signatureLabel || 'Signature'}` }, leftNote);
 
   doc.save(`Prescription_${rx.rxNumber}.pdf`);
+}
+
+export function printPrescriptionPdf(
+  rx: Prescription,
+  patient?: Patient,
+  doctor?: Doctor,
+  consultation?: Consultation,
+  override?: EntityBranding
+): void {
+  const entity = override || activeBranding.hospital;
+  const accent = escapeHtml(entity.accentColor || '#0F766E');
+  const patientName = patient?.fullName || rx.patientName;
+  const patientCode = rx.patientCode || patient?.patientCode || rx.patientId || '-';
+  const uhid = patient?.uhid || '';
+  const ageGender = patient ? `${patient.age ?? '-'} / ${patient.gender}` : '-';
+  const phone = patient?.phone || '-';
+  const doctorName = rx.doctorName || doctor?.name || '';
+  const docQuals = rx.doctorQualifications || doctor?.qualifications || '';
+  const docReg = rx.doctorRegNo || doctor?.regNumber || '';
+  const bottomMm = Math.max(0, Math.min(40, entity.bottomMarginMm || 0));
+
+  const v = consultation?.vitals;
+  const vitalsItems = v
+    ? [
+        v.bp ? `<strong>BP:</strong> ${escapeHtml(v.bp)}` : '',
+        v.pulse ? `<strong>Pulse:</strong> ${escapeHtml(v.pulse)}` : '',
+        v.temp ? `<strong>Temp:</strong> ${escapeHtml(v.temp)}` : '',
+        v.spo2 ? `<strong>SpO2:</strong> ${escapeHtml(v.spo2)}` : '',
+        v.weight ? `<strong>Wt:</strong> ${escapeHtml(v.weight)}` : '',
+      ].filter(Boolean)
+    : [];
+
+  const complaintsText = (rx.symptoms || consultation?.symptoms || '').trim();
+  const diagnosisText = (rx.diagnosis || consultation?.diagnosis || '').trim();
+
+  const medRowsHtml = (rx.medicines || [])
+    .map(
+      (m) => `<tr>
+        <td style="font-weight:700;color:#0f172a;">${escapeHtml(getPrescriptionPrintBrandName(m))}</td>
+        <td>${escapeHtml(m.dosage || '-')}</td>
+        <td>${escapeHtml(m.frequency || '-')}</td>
+        <td>${escapeHtml(m.duration || '-')}</td>
+        <td class="mono" style="text-align:center;font-weight:600;">${escapeHtml(m.quantity ?? '-')}</td>
+        <td>${escapeHtml(formatRxPrintInstructions(m))}</td>
+      </tr>`
+    )
+    .join('');
+
+  const body = `
+    <div style="min-height:262mm;display:flex;flex-direction:column;justify-content:space-between;">
+      <div style="flex:1;display:flex;flex-direction:column;">
+        ${buildPrintLetterheadHtml('Prescription', entity, 'A4')}
+
+        <div style="border:1px solid #cbd5e1;border-radius:4px;padding:8px 11px;margin-bottom:8px;background:#f8fafc;display:grid;grid-template-columns:1.25fr 1fr;gap:12px;font-size:8.8pt;line-height:1.45;">
+          <div>
+            <div><strong>Patient:</strong> ${escapeHtml(patientName)}</div>
+            <div><strong>Patient ID:</strong> <span class="mono">${escapeHtml(patientCode)}</span>${uhid ? ` &nbsp;·&nbsp; <strong>UHID:</strong> <span class="mono">${escapeHtml(uhid)}</span>` : ''}</div>
+            <div><strong>Age / Gender:</strong> ${escapeHtml(ageGender)} &nbsp;·&nbsp; <strong>Phone:</strong> <span class="mono">${escapeHtml(phone)}</span></div>
+            ${patient?.bloodGroup ? `<div><strong>Blood Group:</strong> ${escapeHtml(patient.bloodGroup)}</div>` : ''}
+          </div>
+          <div style="text-align:right;">
+            <div><strong>Rx No:</strong> <span class="mono">${escapeHtml(rx.rxNumber)}</span> &nbsp;·&nbsp; <strong>Date:</strong> <span class="mono">${escapeHtml(rx.date)}</span></div>
+            <div><strong>Doctor:</strong> ${escapeHtml(doctorName)}</div>
+            ${docQuals ? `<div style="font-size:7.8pt;color:#475569;">${escapeHtml(docQuals)}</div>` : ''}
+            ${docReg ? `<div style="font-size:7.6pt;color:#64748b;">Reg. No: ${escapeHtml(docReg)}</div>` : ''}
+          </div>
+        </div>
+
+        ${
+          vitalsItems.length > 0
+            ? `<div style="border:1px solid #cbd5e1;border-radius:4px;padding:5px 10px;margin-bottom:8px;background:#ffffff;display:flex;flex-wrap:wrap;gap:14px;font-size:8pt;color:#334155;">
+                ${vitalsItems.map((item) => `<span class="mono">${item}</span>`).join('')}
+              </div>`
+            : ''
+        }
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;">
+          <div style="border:1px solid #cbd5e1;border-radius:4px;overflow:hidden;min-height:24mm;display:flex;flex-direction:column;">
+            <div style="background:#f8fafc;border-bottom:1px solid #e2e8f0;padding:4px 9px;font-size:7.6pt;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:${accent};">
+              Complaints
+            </div>
+            <div style="padding:7px 9px;font-size:8.8pt;color:#0f172a;white-space:pre-wrap;line-height:1.4;flex:1;">${escapeHtml(complaintsText || '—')}</div>
+          </div>
+          <div style="border:1px solid #cbd5e1;border-radius:4px;overflow:hidden;min-height:24mm;display:flex;flex-direction:column;">
+            <div style="background:#f8fafc;border-bottom:1px solid #e2e8f0;padding:4px 9px;font-size:7.6pt;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:${accent};">
+              Diagnosis
+            </div>
+            <div style="padding:7px 9px;font-size:8.8pt;font-weight:600;color:#0f172a;white-space:pre-wrap;line-height:1.4;flex:1;">${escapeHtml(diagnosisText || '—')}</div>
+          </div>
+        </div>
+
+        <div style="flex:1;border:1px solid #cbd5e1;border-radius:4px;padding:9px 10px;display:flex;flex-direction:column;">
+          <div style="display:flex;align-items:baseline;justify-content:space-between;margin-bottom:6px;padding-bottom:4px;border-bottom:1.5px solid ${accent};">
+            <div style="font-family:Georgia, 'Times New Roman', serif;font-size:15pt;font-weight:700;color:${accent};line-height:1;">
+              R<sub>x</sub> <span style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:8.5pt;letter-spacing:0.06em;text-transform:uppercase;margin-left:4px;">Prescription</span>
+            </div>
+            <span style="font-size:7.6pt;color:#64748b;font-weight:600;">${(rx.medicines || []).length} Medicine(s)</span>
+          </div>
+
+          <table style="margin-bottom:8px;">
+            <thead>
+              <tr>
+                <th style="width:27%;">Medicine</th>
+                <th style="width:13%;">Dosage</th>
+                <th style="width:13%;">Frequency</th>
+                <th style="width:13%;">Duration</th>
+                <th style="width:8%;text-align:center;">Qty</th>
+                <th style="width:26%;">Instructions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${medRowsHtml || '<tr><td colspan="6" style="text-align:center;color:#64748b;padding:12px;">No medicines listed.</td></tr>'}
+            </tbody>
+          </table>
+
+          ${
+            rx.labTestsRecommended && rx.labTestsRecommended.length > 0
+              ? `<div style="margin-top:6px;padding:6px 8px;border:1px solid #e2e8f0;border-radius:4px;background:#f8fafc;font-size:8.4pt;">
+                  <strong>Investigations Advised:</strong> ${escapeHtml(rx.labTestsRecommended.join(', '))}
+                </div>`
+              : ''
+          }
+          ${
+            rx.instructions
+              ? `<div style="margin-top:6px;padding:6px 8px;border:1px solid #e2e8f0;border-radius:4px;background:#f8fafc;font-size:8.4pt;white-space:pre-wrap;">
+                  <strong>Advice / Special Instructions:</strong> ${escapeHtml(rx.instructions)}
+                </div>`
+              : ''
+          }
+        </div>
+      </div>
+
+      <div style="margin-top:14px;padding-top:8px;padding-bottom:${bottomMm}mm;border-top:1px solid #cbd5e1;display:flex;align-items:flex-end;justify-content:space-between;gap:16px;font-size:8pt;color:#475569;">
+        <div>
+          ${rx.followUpDate ? `<div style="font-weight:600;color:#0f172a;">Follow-up Date: <span class="mono">${escapeHtml(rx.followUpDate)}</span></div>` : '<div style="font-weight:600;color:#334155;">Follow-up: As advised</div>'}
+          ${entity.showFooter && entity.letterheadStyle !== 'preprinted' && entity.footerText ? `<div style="margin-top:3px;color:#64748b;">${escapeHtml(entity.footerText)}</div>` : ''}
+        </div>
+        <div style="text-align:center;min-width:170px;">
+          <div style="border-bottom:1px solid #94a3b8;height:24px;margin-bottom:4px;"></div>
+          <div style="font-weight:600;color:#0f172a;">${escapeHtml(doctorName)}</div>
+          <div style="font-size:7.2pt;color:#64748b;">${escapeHtml(docReg ? `Reg: ${docReg}` : entity.signatureLabel || 'Doctor Signature')}</div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  printHtmlSection(body, entity.accentColor, () => downloadPrescriptionPdf(rx, patient, override, doctor, consultation), 'A4');
 }
 
 function escapeHtml(val: unknown): string {
@@ -499,8 +742,9 @@ function buildStandalonePrintableHtml(
 ): string {
   const accent = escapeHtml(accentColor || '#0F766E');
   const isA5 = pageSize === 'A5';
+  const pageSizeCss = isA5 ? 'A5 portrait' : 'A4 portrait';
   const pageMargin = isA5 ? '8mm' : '12mm';
-  const previewMaxW = isA5 ? '560px' : '820px';
+  const previewMaxW = isA5 ? '148mm' : '210mm';
   const basePt = isA5 ? '8.2pt' : '9.5pt';
   const cellPt = isA5 ? '7.6pt' : '8.8pt';
   const headPt = isA5 ? '7.5pt' : '8.5pt';
@@ -512,7 +756,7 @@ function buildStandalonePrintableHtml(
   <meta charset="utf-8" />
   <title>Shri Lakshmi Hospital - Print</title>
   <style>
-    @page { size: ${pageSize}; margin: ${pageMargin}; }
+    @page { size: ${pageSizeCss}; margin: ${pageMargin}; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     body { margin: 0; padding: 20px; background: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: ${basePt}; line-height: 1.35; color: #0f172a; }
     .toolbar { max-width: ${previewMaxW}; margin: 0 auto 14px; display: flex; justify-content: flex-end; gap: 8px; }
@@ -565,6 +809,7 @@ function printHtmlSection(
 ): void {
   const accent = escapeHtml(accentColor || '#0F766E');
   const isA5 = pageSize === 'A5';
+  const pageSizeCss = isA5 ? 'A5 portrait' : 'A4 portrait';
   const pageMargin = isA5 ? '8mm' : '12mm';
   const basePt = isA5 ? '8.2pt' : '9.5pt';
   const cellPt = isA5 ? '7.6pt' : '8.8pt';
@@ -579,9 +824,9 @@ function printHtmlSection(
   const style = document.createElement('style');
   style.id = 'hms-print-style';
   style.textContent = `
+    @page { size: ${pageSizeCss}; margin: ${pageMargin}; }
     #hms-print-root { display: none; }
     @media print {
-      @page { size: ${pageSize}; margin: ${pageMargin}; }
       html, body {
         height: auto !important;
         min-height: 0 !important;
@@ -671,7 +916,7 @@ function buildPrintLetterheadHtml(
 ): string {
   const accent = escapeHtml(entity.accentColor || '#0F766E');
   const isA5 = pageSize === 'A5';
-  const topGapMm = Math.max(0, Math.min(60, entity.topMarginMm || 0));
+  const topGapMm = Math.max(0, Math.min(90, entity.topMarginMm || 0));
   const titleBelow = Boolean(opts?.titleBelow);
 
   const renderTitleStrip = (label: string) =>
@@ -2247,7 +2492,7 @@ export function printManualPrescriptionLetterhead(
   const body = `
     <div style="min-height:262mm;display:flex;flex-direction:column;justify-content:space-between;">
       <div style="flex:1;display:flex;flex-direction:column;">
-        ${buildPrintLetterheadHtml('Prescription', entity)}
+        ${buildPrintLetterheadHtml('Prescription', entity, 'A4')}
 
         <div style="border:1px solid #cbd5e1;border-radius:4px;padding:8px 11px;margin-bottom:8px;background:#f8fafc;display:grid;grid-template-columns:1.25fr 1fr;gap:12px;font-size:8.8pt;line-height:1.45;">
           <div>
@@ -2304,7 +2549,7 @@ export function printManualPrescriptionLetterhead(
     </div>
   `;
   printHtmlSection(body, entity.accentColor, () => {
-    const doc = new jsPDF({ format: 'a4' });
+    const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const startY = drawLetterhead(doc, 'Prescription', entity);
     doc.setFontSize(9.5);
     doc.setTextColor(15, 23, 42);
@@ -2333,7 +2578,7 @@ export function printManualPrescriptionLetterhead(
     doc.text('Rx', 76, startY + 43);
     drawFooter(doc, entity, `Follow-up Date: _______________   |   ${doctorName}`);
     doc.save(`Letterhead_${appointment.appointmentNo}.pdf`);
-  });
+  }, 'A4');
 }
 
 function summarizePharmacySalesList(sales: PharmacySale[]) {

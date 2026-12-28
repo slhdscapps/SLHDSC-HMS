@@ -16,9 +16,78 @@ interface MedicineSearchPickerProps {
   autoFocus?: boolean;
 }
 
+const PLACEHOLDER_MED_VALUES = new Set([
+  'nil',
+  'nill',
+  'none',
+  'na',
+  'n/a',
+  'null',
+  'undefined',
+  '-',
+  '--',
+  '---',
+  '.',
+]);
+
+export function cleanMedicineField(val?: string): string {
+  const t = (val || '').trim();
+  if (!t || PLACEHOLDER_MED_VALUES.has(t.toLowerCase())) return '';
+  return t;
+}
+
+export function getMedicineBrandOnly(m: {
+  name?: string;
+  brandName?: string;
+}): string {
+  const explicitBrand = cleanMedicineField(m.brandName);
+  if (explicitBrand) {
+    const sepIdx = explicitBrand.indexOf(' · ');
+    return sepIdx > 0 ? explicitBrand.slice(0, sepIdx).trim() : explicitBrand;
+  }
+  const raw = cleanMedicineField(m.name) || (m.name || '').trim();
+  const sepIdx = raw.indexOf(' · ');
+  if (sepIdx > 0) return raw.slice(0, sepIdx).trim();
+  const parenIdx = raw.indexOf(' (');
+  if (parenIdx > 0) return raw.slice(0, parenIdx).trim();
+  return raw;
+}
+
+export function getMedicineCombination(m: {
+  name?: string;
+  brandName?: string;
+  composition?: string;
+  genericName?: string;
+}): string {
+  const brand = getMedicineBrandOnly(m).toLowerCase();
+  const comp = cleanMedicineField(m.composition);
+  const gen = cleanMedicineField(m.genericName);
+  const drug = cleanMedicineField(m.name);
+
+  const primaryComp =
+    comp && comp.toLowerCase() !== brand
+      ? comp
+      : gen && gen.toLowerCase() !== brand
+        ? gen
+        : '';
+
+  const validDrug = drug && drug.toLowerCase() !== brand ? drug : '';
+
+  if (primaryComp && validDrug) {
+    if (
+      validDrug.toLowerCase().includes(primaryComp.toLowerCase()) &&
+      validDrug.length > primaryComp.length
+    ) {
+      return validDrug;
+    }
+    return primaryComp;
+  }
+  return primaryComp || validDrug;
+}
+
 export function formatMedicineName(m: Pick<Medicine, 'name' | 'brandName'>): string {
-  const brand = (m.brandName || '').trim();
-  const drug = (m.name || '').trim();
+  const brand = cleanMedicineField(m.brandName);
+  const drug = cleanMedicineField(m.name) || (m.name || '').trim();
   if (brand && drug && brand.toLowerCase() !== drug.toLowerCase()) {
     return `${brand} · ${drug}`;
   }
@@ -29,10 +98,10 @@ export function matchMedicineQuery(m: Medicine, rawQuery: string): boolean {
   const raw = rawQuery.trim().toLowerCase();
   if (!raw) return true;
   const fields = [
-    m.name,
-    m.brandName,
-    m.composition,
-    m.genericName,
+    cleanMedicineField(m.name),
+    cleanMedicineField(m.brandName),
+    cleanMedicineField(m.composition),
+    cleanMedicineField(m.genericName),
     m.batchNo,
     m.medicineCode,
     m.barcode,
@@ -123,16 +192,21 @@ export function MedicineSearchPicker({
           </div>
           <div className="min-w-0 leading-tight">
             <div className={`${compactInput ? 'text-[11px]' : 'text-xs'} font-semibold text-[#0F172A] dark:text-[#F1F5F9] truncate`}>
-              {selectedMed.brandName ? (
-                <>
-                  <span>{selectedMed.brandName}</span>
-                  {selectedMed.name && selectedMed.name.trim().toLowerCase() !== selectedMed.brandName.trim().toLowerCase() && (
-                    <span className="ml-1 font-normal text-[#64748B] dark:text-[#94A3B8]">· {selectedMed.name}</span>
-                  )}
-                </>
-              ) : (
-                selectedMed.name
-              )}
+              {(() => {
+                const brand = cleanMedicineField(selectedMed.brandName);
+                const drug = cleanMedicineField(selectedMed.name) || selectedMed.name;
+                if (brand) {
+                  return (
+                    <>
+                      <span>{brand}</span>
+                      {drug && drug.toLowerCase() !== brand.toLowerCase() && (
+                        <span className="ml-1 font-normal text-[#64748B] dark:text-[#94A3B8]">· {drug}</span>
+                      )}
+                    </>
+                  );
+                }
+                return drug;
+              })()}
             </div>
             <div className="text-[10px] font-mono tabular-nums text-[#475569] dark:text-[#CBD5E1] truncate">
               <span>Batch {selectedMed.batchNo}</span>
@@ -243,22 +317,27 @@ export function MedicineSearchPicker({
                   >
                     <div className="min-w-0">
                       <div className="text-xs font-medium text-[#0F172A] dark:text-[#F1F5F9] truncate">
-                        {m.brandName ? (
-                          <>
-                            <span className="font-semibold">{m.brandName}</span>
-                            {m.name && m.name.trim().toLowerCase() !== m.brandName.trim().toLowerCase() && (
-                              <span className="ml-1.5 text-[11px] font-normal text-[#475569] dark:text-[#CBD5E1]">
-                                · {m.name}
-                              </span>
-                            )}
-                          </>
-                        ) : (
-                          m.name
-                        )}
+                        {(() => {
+                          const brand = cleanMedicineField(m.brandName);
+                          const drug = cleanMedicineField(m.name) || m.name;
+                          if (brand) {
+                            return (
+                              <>
+                                <span className="font-semibold">{brand}</span>
+                                {drug && drug.toLowerCase() !== brand.toLowerCase() && (
+                                  <span className="ml-1.5 text-[11px] font-normal text-[#475569] dark:text-[#CBD5E1]">
+                                    · {drug}
+                                  </span>
+                                )}
+                              </>
+                            );
+                          }
+                          return drug;
+                        })()}
                       </div>
-                      {(m.composition || m.genericName) && (
-                        <div className="text-[10px] text-[#64748B] dark:text-[#94A3B8] truncate">
-                          {m.composition || m.genericName}
+                      {getMedicineCombination(m) && (
+                        <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8] truncate">
+                          {getMedicineCombination(m)}
                         </div>
                       )}
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] font-mono tabular-nums mt-0.5">
@@ -287,6 +366,176 @@ export function MedicineSearchPicker({
                 : `${matchedMeds.length} of ${medicines.length} medicines`}
             </span>
             <span>Brand · Name · Batch · Box</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface RxMedicineInputProps {
+  medicines: Medicine[];
+  value: string;
+  combination?: string;
+  onChange: (patch: { name: string; brandName: string; genericName: string; composition: string }) => void;
+  placeholder?: string;
+  disabled?: boolean;
+}
+
+export function RxMedicineInput({
+  medicines,
+  value,
+  combination = '',
+  onChange,
+  placeholder = 'Search brand or combination...',
+  disabled = false,
+}: RxMedicineInputProps) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  const uniqueMeds = useMemo(() => {
+    const map = new Map<
+      string,
+      { brand: string; combo: string; stockQty: number; searchBlob: string }
+    >();
+    for (const m of medicines) {
+      const brand = getMedicineBrandOnly(m);
+      if (!brand || PLACEHOLDER_MED_VALUES.has(brand.toLowerCase())) continue;
+      const combo = getMedicineCombination(m);
+      const searchBlob = [
+        brand,
+        combo,
+        cleanMedicineField(m.name),
+        cleanMedicineField(m.composition),
+        cleanMedicineField(m.genericName),
+        cleanMedicineField(m.strength),
+        m.category || '',
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      const key = `${brand.toLowerCase()}||${combo.toLowerCase()}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.stockQty += Number(m.stockQty) || 0;
+      } else {
+        map.set(key, {
+          brand,
+          combo,
+          stockQty: Number(m.stockQty) || 0,
+          searchBlob,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [medicines]);
+
+  const matched = useMemo(() => {
+    const q = value.trim().toLowerCase();
+    if (!q) return uniqueMeds.slice(0, 25);
+    return uniqueMeds.filter((m) => m.searchBlob.includes(q)).slice(0, 25);
+  }, [uniqueMeds, value]);
+
+  const inferredCombo = useMemo(() => {
+    const cleanProp = cleanMedicineField(combination);
+    if (cleanProp) return cleanProp;
+    const q = value.trim().toLowerCase();
+    if (!q) return '';
+    const exact = uniqueMeds.find((m) => m.brand.toLowerCase() === q);
+    return exact?.combo || '';
+  }, [combination, uniqueMeds, value]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [open]);
+
+  return (
+    <div ref={containerRef} className="relative">
+      <input
+        type="text"
+        disabled={disabled}
+        value={value}
+        placeholder={placeholder}
+        onFocus={() => setOpen(true)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') setOpen(false);
+        }}
+        onChange={(e) => {
+          const nextVal = e.target.value;
+          const exact = uniqueMeds.find((m) => m.brand.toLowerCase() === nextVal.trim().toLowerCase());
+          const nextCombo = exact ? exact.combo : '';
+          onChange({
+            name: nextVal,
+            brandName: nextVal,
+            genericName: nextCombo,
+            composition: nextCombo,
+          });
+          setOpen(true);
+        }}
+        className={`${inputCls} font-medium`}
+      />
+      {inferredCombo && (
+        <div
+          className="mt-1 px-0.5 text-[11px] text-[#475569] dark:text-[#94A3B8] leading-tight truncate"
+          title={inferredCombo}
+        >
+          {inferredCombo}
+        </div>
+      )}
+
+      {open && !disabled && uniqueMeds.length > 0 && (
+        <div className="absolute z-50 left-0 right-0 min-w-[260px] mt-1 bg-white dark:bg-[#111827] border border-[#CBD5E1] dark:border-[#334155] rounded-lg shadow-lg overflow-hidden">
+          <div className="max-h-56 overflow-y-auto divide-y divide-[#F1F5F9] dark:divide-[#1E293B]">
+            {matched.length === 0 ? (
+              <div className="px-3 py-3 text-center text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                No stocked medicine matching &ldquo;{value}&rdquo; — custom brand name will be used.
+              </div>
+            ) : (
+              matched.map((m, idx) => (
+                <button
+                  key={`${m.brand}-${idx}`}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    onChange({
+                      name: m.brand,
+                      brandName: m.brand,
+                      genericName: m.combo,
+                      composition: m.combo,
+                    });
+                    setOpen(false);
+                  }}
+                  className="w-full text-left px-3 py-2 hover:bg-[#F0FDFA] dark:hover:bg-[#0F766E]/20 transition-colors flex items-start justify-between gap-2 cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] truncate">
+                      {m.brand}
+                    </div>
+                    {m.combo ? (
+                      <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] leading-snug mt-0.5 break-words">
+                        {m.combo}
+                      </div>
+                    ) : null}
+                  </div>
+                  <span
+                    className={`text-[10px] font-mono tabular-nums shrink-0 mt-0.5 ${
+                      m.stockQty <= 0
+                        ? 'text-[#DC2626] dark:text-[#F87171]'
+                        : 'text-[#047857] dark:text-[#34D399]'
+                    }`}
+                  >
+                    Stk {m.stockQty}
+                  </span>
+                </button>
+              ))
+            )}
           </div>
         </div>
       )}

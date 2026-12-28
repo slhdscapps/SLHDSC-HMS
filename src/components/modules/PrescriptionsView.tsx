@@ -1,8 +1,22 @@
 import React, { useMemo, useState } from 'react';
 import { FilePlus2, Download, Printer, Plus, Trash2, MessageSquare, ShieldAlert, Edit3, History } from 'lucide-react';
-import { Doctor, LabTest, Medicine, Patient, Prescription, RxMedicineItem, RxRevision } from '../../lib/types';
+import {
+  Consultation,
+  Doctor,
+  LabTest,
+  Medicine,
+  Patient,
+  Prescription,
+  RxMedicineItem,
+  RxRevision,
+} from '../../lib/types';
 import { nowDisplay, todayStr } from '../../lib/firebase';
-import { downloadPrescriptionPdf } from '../../lib/pdf';
+import {
+  downloadPrescriptionPdf,
+  formatRxPrintInstructions,
+  getPrescriptionPrintBrandName,
+  printPrescriptionPdf,
+} from '../../lib/pdf';
 import { checkAllergyConflicts } from '../../lib/clinical';
 import {
   Modal,
@@ -15,6 +29,7 @@ import {
   btnGhostCls,
 } from '../ui/Primitives';
 import { PatientSearchPicker } from '../ui/PatientSearchPicker';
+import { cleanMedicineField, RxMedicineInput } from '../ui/MedicineSearchPicker';
 
 interface Props {
   prescriptions: Prescription[];
@@ -22,6 +37,7 @@ interface Props {
   doctors: Doctor[];
   medicines: Medicine[];
   labTests: LabTest[];
+  consultations?: Consultation[];
   staffName: string;
   initialPatient?: Patient | null;
   onClearInitialPatient?: () => void;
@@ -32,23 +48,73 @@ interface Props {
   canEdit: boolean;
 }
 
-const TEMPLATES = [
+const TEMPLATES: {
+  name: string;
+  diagnosis: string;
+  items: RxMedicineItem[];
+}[] = [
   {
     name: 'Viral Fever / URI',
     diagnosis: 'Acute Upper Respiratory Tract Infection',
     items: [
-      { name: 'Paracetamol 650mg Tablet', genericName: 'Acetaminophen', dosage: '1 tab', frequency: 'TDS', duration: '5 days', quantity: 15, foodTiming: 'After food' },
+      {
+        name: 'Dolo 650',
+        brandName: 'Dolo 650',
+        genericName: 'Paracetamol 650mg',
+        composition: 'Paracetamol 650mg',
+        dosage: '1 tab',
+        frequency: 'TDS',
+        duration: '5 days',
+        quantity: 15,
+        foodTiming: 'After food',
+        instructions: '',
+      },
     ],
   },
   {
     name: 'Hypertension Follow-up',
     diagnosis: 'Essential Hypertension',
     items: [
-      { name: 'Telmisartan 40mg Tablet', genericName: 'Telmisartan', dosage: '1 tab', frequency: 'OD', duration: '30 days', quantity: 30, foodTiming: 'Before breakfast' },
-      { name: 'Ecosprin 75mg Tablet', genericName: 'Aspirin', dosage: '1 tab', frequency: 'OD', duration: '30 days', quantity: 30, foodTiming: 'After lunch' },
+      {
+        name: 'Telma 40',
+        brandName: 'Telma 40',
+        genericName: 'Telmisartan 40mg',
+        composition: 'Telmisartan 40mg',
+        dosage: '1 tab',
+        frequency: 'OD',
+        duration: '30 days',
+        quantity: 30,
+        foodTiming: 'Before breakfast',
+        instructions: '',
+      },
+      {
+        name: 'Ecosprin 75',
+        brandName: 'Ecosprin 75',
+        genericName: 'Aspirin 75mg',
+        composition: 'Aspirin 75mg',
+        dosage: '1 tab',
+        frequency: 'OD',
+        duration: '30 days',
+        quantity: 30,
+        foodTiming: 'After lunch',
+        instructions: '',
+      },
     ],
   },
 ];
+
+const BLANK_RX_ITEM = (): RxMedicineItem => ({
+  name: '',
+  brandName: '',
+  genericName: '',
+  composition: '',
+  dosage: '1 tab',
+  frequency: 'BD',
+  duration: '5 days',
+  quantity: 10,
+  foodTiming: 'After food',
+  instructions: '',
+});
 
 export function PrescriptionsView({
   prescriptions,
@@ -56,6 +122,7 @@ export function PrescriptionsView({
   doctors,
   medicines,
   labTests,
+  consultations = [],
   staffName,
   initialPatient,
   onClearInitialPatient,
@@ -76,9 +143,7 @@ export function PrescriptionsView({
   const [followUpDate, setFollowUpDate] = useState('');
   const [rxLabTests, setRxLabTests] = useState<string[]>([]);
   const [revisionNote, setRevisionNote] = useState('');
-  const [items, setItems] = useState<RxMedicineItem[]>([
-    { name: '', genericName: '', dosage: '1 tab', frequency: 'BD', duration: '5 days', quantity: 10, foodTiming: 'After food' },
-  ]);
+  const [items, setItems] = useState<RxMedicineItem[]>([BLANK_RX_ITEM()]);
   const [saving, setSaving] = useState(false);
 
   const selectedPatient = useMemo(() => patients.find((p) => p.id === patientId), [patients, patientId]);
@@ -86,7 +151,7 @@ export function PrescriptionsView({
     () =>
       checkAllergyConflicts(
         selectedPatient?.allergies,
-        items.flatMap((i) => [i.name, i.genericName || ''].filter(Boolean))
+        items.flatMap((i) => [i.name, i.brandName || '', i.genericName || '', i.composition || ''].filter(Boolean))
       ),
     [selectedPatient, items]
   );
@@ -101,7 +166,7 @@ export function PrescriptionsView({
     setFollowUpDate('');
     setRxLabTests([]);
     setRevisionNote('');
-    setItems([{ name: '', genericName: '', dosage: '1 tab', frequency: 'BD', duration: '5 days', quantity: 10, foodTiming: 'After food' }]);
+    setItems([BLANK_RX_ITEM()]);
     setModalOpen(true);
   };
 
@@ -115,7 +180,19 @@ export function PrescriptionsView({
     setFollowUpDate(rx.followUpDate || '');
     setRxLabTests(rx.labTestsRecommended || []);
     setRevisionNote('');
-    setItems(rx.medicines.map((m) => ({ ...m })));
+    setItems(
+      rx.medicines.map((m) => {
+        const brand = getPrescriptionPrintBrandName(m);
+        const combo = cleanMedicineField(m.composition) || cleanMedicineField(m.genericName);
+        return {
+          ...m,
+          name: brand,
+          brandName: cleanMedicineField(m.brandName) || brand,
+          genericName: combo,
+          composition: combo,
+        };
+      })
+    );
     setModalOpen(true);
   };
 
@@ -123,7 +200,18 @@ export function PrescriptionsView({
     e.preventDefault();
     const p = patients.find((x) => x.id === patientId);
     const d = doctors.find((x) => x.id === doctorId);
-    const validItems = items.filter((i) => i.name.trim());
+    const validItems = items
+      .filter((i) => (i.brandName || i.name || '').trim())
+      .map((i) => {
+        const brand = getPrescriptionPrintBrandName(i);
+        const combo = (i.composition || i.genericName || '').trim();
+        return {
+          ...i,
+          name: brand,
+          brandName: brand,
+          ...(combo ? { genericName: combo, composition: combo } : {}),
+        };
+      });
     if (!p || !d || validItems.length === 0) return;
     setSaving(true);
     try {
@@ -182,7 +270,9 @@ export function PrescriptionsView({
   const shareWhatsApp = (rx: Prescription) => {
     const pat = patients.find((p) => p.id === rx.patientId);
     const phone = (pat?.whatsapp || pat?.phone || '').replace(/\D/g, '');
-    const meds = rx.medicines.map((m) => `- ${m.name} (${m.dosage}, ${m.frequency}, ${m.duration})`).join('\n');
+    const meds = rx.medicines
+      .map((m) => `- ${getPrescriptionPrintBrandName(m)} (${m.dosage}, ${m.frequency}, ${m.duration})`)
+      .join('\n');
     const txt = encodeURIComponent(`Prescription ${rx.rxNumber}\nDoctor: ${rx.doctorName}\nDiagnosis: ${rx.diagnosis}\n\n${meds}\n\nFollow-up: ${rx.followUpDate || 'As advised'}`);
     window.open(`https://wa.me/${phone}?text=${txt}`, '_blank', 'noopener,noreferrer');
   };
@@ -206,12 +296,16 @@ export function PrescriptionsView({
         <EmptyState
           icon={<FilePlus2 className="w-5 h-5" />}
           title="No prescriptions created"
-          description="Use the prescription builder with medicine autocomplete and printable A4 PDF templates."
+          description="Use the prescription builder with brand + combination lookup and printable A4 letterhead templates."
         />
       ) : (
         <div className="space-y-3">
           {prescriptions.map((rx) => {
             const pat = patients.find((p) => p.id === rx.patientId);
+            const doc = doctors.find((d) => d.id === rx.doctorId);
+            const linkedConsult = consultations.find(
+              (c) => (rx.consultationId && c.id === rx.consultationId) || (c.patientId === rx.patientId && c.date === rx.date)
+            );
             return (
               <div key={rx.id} className="bg-white dark:bg-[#111827] border border-[#E2E8F0] dark:border-[#1E293B] rounded-xl p-5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#F1F5F9] dark:border-[#1E293B]">
@@ -242,10 +336,10 @@ export function PrescriptionsView({
                         <History className="w-3.5 h-3.5" /> v{rx.revisionCount || rx.revisions.length}
                       </button>
                     )}
-                    <button onClick={() => downloadPrescriptionPdf(rx, pat)} className={btnGhostCls}>
+                    <button onClick={() => downloadPrescriptionPdf(rx, pat, undefined, doc, linkedConsult)} className={btnGhostCls}>
                       <Download className="w-3.5 h-3.5" /> PDF
                     </button>
-                    <button onClick={() => { downloadPrescriptionPdf(rx, pat); window.print(); }} className={btnGhostCls}>
+                    <button onClick={() => printPrescriptionPdf(rx, pat, doc, linkedConsult)} className={btnGhostCls}>
                       <Printer className="w-3.5 h-3.5" /> Print
                     </button>
                     <button onClick={() => shareWhatsApp(rx)} className={btnGhostCls}>
@@ -280,16 +374,24 @@ export function PrescriptionsView({
                       </tr>
                     </thead>
                     <tbody>
-                      {rx.medicines.map((m, i) => (
-                        <tr key={i} className="border-b border-[#F8FAFC] dark:border-[#0F172A] last:border-b-0">
-                          <td className="py-2 font-medium text-[#0F172A] dark:text-[#F1F5F9]">{m.name}</td>
-                          <td className="py-2 text-[#475569] dark:text-[#CBD5E1]">{m.dosage}</td>
-                          <td className="py-2 text-[#475569] dark:text-[#CBD5E1]">{m.frequency}</td>
-                          <td className="py-2 text-[#475569] dark:text-[#CBD5E1]">{m.duration}</td>
-                          <td className="py-2 font-mono tabular-nums">{m.quantity}</td>
-                          <td className="py-2 text-[#64748B] dark:text-[#94A3B8]">{m.foodTiming}</td>
-                        </tr>
-                      ))}
+                      {rx.medicines.map((m, i) => {
+                        const combo = cleanMedicineField(m.composition) || cleanMedicineField(m.genericName);
+                        return (
+                          <tr key={i} className="border-b border-[#F8FAFC] dark:border-[#0F172A] last:border-b-0">
+                            <td className="py-2 font-medium text-[#0F172A] dark:text-[#F1F5F9]">
+                              <div>{getPrescriptionPrintBrandName(m)}</div>
+                              {combo && (
+                                <div className="text-[11px] font-normal text-[#64748B] dark:text-[#94A3B8]">{combo}</div>
+                              )}
+                            </td>
+                            <td className="py-2 text-[#475569] dark:text-[#CBD5E1]">{m.dosage}</td>
+                            <td className="py-2 text-[#475569] dark:text-[#CBD5E1]">{m.frequency}</td>
+                            <td className="py-2 text-[#475569] dark:text-[#CBD5E1]">{m.duration}</td>
+                            <td className="py-2 font-mono tabular-nums">{m.quantity}</td>
+                            <td className="py-2 text-[#64748B] dark:text-[#94A3B8]">{formatRxPrintInstructions(m)}</td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -303,7 +405,7 @@ export function PrescriptionsView({
         open={modalOpen}
         onClose={() => { setModalOpen(false); setEditingRx(null); onClearInitialPatient?.(); }}
         title={editingRx ? `Edit Prescription · ${editingRx.rxNumber}` : 'Create Digital Prescription'}
-        maxWidth="max-w-3xl"
+        maxWidth="max-w-4xl"
       >
         <form onSubmit={handleSave} className="space-y-4">
           {allergyWarnings.length > 0 && (
@@ -327,7 +429,7 @@ export function PrescriptionsView({
                 type="button"
                 onClick={() => {
                   setDiagnosis(t.diagnosis);
-                  setItems(t.items);
+                  setItems(t.items.map((x) => ({ ...x })));
                 }}
                 className="px-2.5 py-1 text-xs bg-[#F1F5F9] dark:bg-[#1E293B] hover:bg-[#E2E8F0] dark:hover:bg-[#334155] text-[#0F172A] dark:text-[#F1F5F9] rounded-md cursor-pointer"
               >
@@ -349,45 +451,139 @@ export function PrescriptionsView({
                 {doctors.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
               </select>
             </Field>
-            <Field label="Symptoms"><input value={symptoms} onChange={(e) => setSymptoms(e.target.value)} className={inputCls} /></Field>
-            <Field label="Diagnosis" required><input required value={diagnosis} onChange={(e) => setDiagnosis(e.target.value)} className={inputCls} /></Field>
+            <Field label="Complaints / Symptoms">
+              <textarea rows={2} value={symptoms} onChange={(e) => setSymptoms(e.target.value)} placeholder="Chief complaints & duration..." className={inputCls} />
+            </Field>
+            <Field label="Diagnosis" required>
+              <textarea rows={2} required value={diagnosis} onChange={(e) => setDiagnosis(e.target.value)} placeholder="Provisional or final diagnosis..." className={inputCls} />
+            </Field>
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">Medicines</span>
               <button
                 type="button"
-                onClick={() =>
-                  setItems([...items, { name: '', dosage: '1 tab', frequency: 'BD', duration: '5 days', quantity: 10, foodTiming: 'After food' }])
-                }
+                onClick={() => setItems([...items, BLANK_RX_ITEM()])}
                 className={btnGhostCls}
               >
                 <Plus className="w-3.5 h-3.5" /> Add Row
               </button>
             </div>
-            <datalist id="med-autocomplete">
-              {medicines.map((m) => <option key={m.id} value={m.name} />)}
+            <datalist id="rx-freq-options">
+              {['OD', 'BD', 'TDS', 'QID', 'SOS', 'HS', '1-0-1', '1-0-0', '0-0-1'].map((f) => (
+                <option key={f} value={f} />
+              ))}
             </datalist>
+            <div className="hidden sm:grid sm:grid-cols-[minmax(0,3fr)_minmax(0,1.15fr)_minmax(0,1.05fr)_minmax(0,1.15fr)_minmax(0,0.75fr)_minmax(0,1.9fr)_28px] gap-2 text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8] px-0.5">
+              <span>Medicine (Brand + Combination)</span>
+              <span>Dosage</span>
+              <span>Frequency</span>
+              <span>Duration</span>
+              <span>Qty</span>
+              <span>Instructions</span>
+              <span />
+            </div>
             {items.map((it, idx) => (
-              <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+              <div
+                key={idx}
+                className="grid grid-cols-12 sm:grid-cols-[minmax(0,3fr)_minmax(0,1.15fr)_minmax(0,1.05fr)_minmax(0,1.15fr)_minmax(0,0.75fr)_minmax(0,1.9fr)_28px] gap-2 items-start p-2 sm:p-0 rounded-lg sm:rounded-none border border-[#E2E8F0] dark:border-[#1E293B] sm:border-0"
+              >
+                <div className="col-span-12 sm:col-span-1">
+                  <RxMedicineInput
+                    medicines={medicines}
+                    value={it.brandName || it.name}
+                    combination={it.composition || it.genericName || ''}
+                    onChange={(patch) => {
+                      setItems((prev) =>
+                        prev.map((row, i) =>
+                          i === idx
+                            ? {
+                                ...row,
+                                name: patch.name,
+                                brandName: patch.brandName,
+                                genericName: patch.genericName,
+                                composition: patch.composition,
+                              }
+                            : row
+                        )
+                      );
+                    }}
+                  />
+                </div>
                 <input
-                  list="med-autocomplete"
-                  placeholder="Medicine name"
-                  value={it.name}
+                  placeholder="Dose"
+                  value={it.dosage}
                   onChange={(e) => {
-                    const next = [...items];
-                    const match = medicines.find((m) => m.name === e.target.value);
-                    next[idx] = { ...next[idx], name: e.target.value, genericName: match?.genericName || next[idx].genericName };
-                    setItems(next);
+                    const val = e.target.value;
+                    setItems((prev) => prev.map((row, i) => (i === idx ? { ...row, dosage: val } : row)));
                   }}
-                  className={`${inputCls} col-span-4`}
+                  className={`${inputCls} col-span-6 sm:col-span-1`}
                 />
-                <input placeholder="Dose" value={it.dosage} onChange={(e) => { const n = [...items]; n[idx].dosage = e.target.value; setItems(n); }} className={`${inputCls} col-span-2`} />
-                <input placeholder="Freq" value={it.frequency} onChange={(e) => { const n = [...items]; n[idx].frequency = e.target.value; setItems(n); }} className={`${inputCls} col-span-2`} />
-                <input placeholder="Dur" value={it.duration} onChange={(e) => { const n = [...items]; n[idx].duration = e.target.value; setItems(n); }} className={`${inputCls} col-span-2`} />
-                <input type="number" min={1} value={it.quantity} onChange={(e) => { const n = [...items]; n[idx].quantity = Number(e.target.value); setItems(n); }} className={`${inputCls} col-span-1`} />
-                <button type="button" onClick={() => setItems(items.filter((_, i) => i !== idx))} className="col-span-1 flex justify-center text-[#DC2626] dark:text-[#F87171] cursor-pointer">
+                <input
+                  list="rx-freq-options"
+                  placeholder="Freq"
+                  value={it.frequency}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setItems((prev) => prev.map((row, i) => (i === idx ? { ...row, frequency: val } : row)));
+                  }}
+                  className={`${inputCls} col-span-6 sm:col-span-1`}
+                />
+                <input
+                  placeholder="Duration"
+                  value={it.duration}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setItems((prev) => prev.map((row, i) => (i === idx ? { ...row, duration: val } : row)));
+                  }}
+                  className={`${inputCls} col-span-6 sm:col-span-1`}
+                />
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="Qty"
+                  value={it.quantity}
+                  onChange={(e) => {
+                    const val = Math.max(1, Number(e.target.value) || 1);
+                    setItems((prev) => prev.map((row, i) => (i === idx ? { ...row, quantity: val } : row)));
+                  }}
+                  className={`${inputCls} col-span-6 sm:col-span-1 font-mono tabular-nums`}
+                />
+                <div className="col-span-10 sm:col-span-1 space-y-1">
+                  <select
+                    value={it.foodTiming || 'After food'}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setItems((prev) => prev.map((row, i) => (i === idx ? { ...row, foodTiming: val } : row)));
+                    }}
+                    className={inputCls}
+                  >
+                    <option value="After food">After food</option>
+                    <option value="Before food">Before food</option>
+                    <option value="Before breakfast">Before breakfast</option>
+                    <option value="With food">With food</option>
+                    <option value="At bedtime">At bedtime</option>
+                    <option value="As directed">As directed</option>
+                  </select>
+                  <input
+                    placeholder="Extra note (optional)"
+                    value={it.instructions || ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setItems((prev) => prev.map((row, i) => (i === idx ? { ...row, instructions: val } : row)));
+                    }}
+                    className={`${inputCls} py-1 text-[11px]`}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setItems((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : [BLANK_RX_ITEM()]))
+                  }
+                  className="col-span-2 sm:col-span-1 h-9 flex items-center justify-center text-[#DC2626] dark:text-[#F87171] cursor-pointer"
+                  title="Remove medicine row"
+                >
                   <Trash2 className="w-4 h-4" />
                 </button>
               </div>
@@ -438,3 +634,4 @@ export function PrescriptionsView({
     </div>
   );
 }
+

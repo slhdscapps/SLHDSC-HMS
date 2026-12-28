@@ -601,6 +601,34 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidLastBackupData(d) {
+      return d.keys().hasAll(['dateStr', 'iso', 'localDisplay', 'format', 'destination', 'totalRecords', 'collectionsCount', 'byName', 'fileName'])
+        && d.keys().hasOnly(['dateStr', 'iso', 'localDisplay', 'format', 'destination', 'driveFileId', 'driveWebViewLink', 'driveFolderUrl', 'totalRecords', 'collectionsCount', 'filesIncluded', 'filesMissing', 'byName', 'fileName'])
+        && isValidString(d.dateStr, 30)
+        && isValidString(d.iso, 40)
+        && isValidString(d.localDisplay, 60)
+        && isValidString(d.format, 20)
+        && isValidString(d.destination, 40)
+        && isValidOptionalString(d, 'driveFileId', 200)
+        && isValidOptionalString(d, 'driveWebViewLink', 400)
+        && isValidOptionalString(d, 'driveFolderUrl', 400)
+        && d.totalRecords is number && d.totalRecords >= 0
+        && d.collectionsCount is number && d.collectionsCount >= 0
+        && (!('filesIncluded' in d) || (d.filesIncluded is number && d.filesIncluded >= 0))
+        && (!('filesMissing' in d) || (d.filesMissing is number && d.filesMissing >= 0))
+        && isValidString(d.byName, 120)
+        && isValidString(d.fileName, 160);
+    }
+
+    function isValidPharmacyClosedRxData(d) {
+      return d.keys().hasAll(['closedIds', 'clearedBeforeMs'])
+        && d.keys().hasOnly(['closedIds', 'clearedBeforeMs', 'updatedByName'])
+        && isValidBoundedList(d.closedIds, 500)
+        && (d.closedIds.size() == 0 || isValidString(d.closedIds[0], 128))
+        && d.clearedBeforeMs is number && d.clearedBeforeMs >= 0
+        && isValidOptionalString(d, 'updatedByName', 120);
+    }
+
     function isValidPharmacyCounterClosing(data) {
       return data.keys().hasAll([
         'closingNo', 'date', 'closedAtStr', 'closedAtMs', 'closedBy', 'collectedBy',
@@ -1156,6 +1184,16 @@ service cloud.firestore {
             && isValidBoundedList(incoming().data.names, 50)
             && (incoming().data.names.size() == 0 || isValidString(incoming().data.names[0], 80))
             && isActiveStaff()
+          ) ||
+          (
+            settingId == 'last-backup'
+            && isValidLastBackupData(incoming().data)
+            && isActiveStaff()
+          ) ||
+          (
+            settingId == 'pharmacy-closed-rx'
+            && isValidPharmacyClosedRxData(incoming().data)
+            && isActiveStaff()
           )
         );
       allow update: if isVerified() && isValidId(settingId) && isValidSetting(incoming())
@@ -1169,6 +1207,16 @@ service cloud.firestore {
             && incoming().data.keys().hasOnly(['names'])
             && isValidBoundedList(incoming().data.names, 50)
             && (incoming().data.names.size() == 0 || isValidString(incoming().data.names[0], 80))
+            && isActiveStaff()
+          ) ||
+          (
+            settingId == 'last-backup'
+            && isValidLastBackupData(incoming().data)
+            && isActiveStaff()
+          ) ||
+          (
+            settingId == 'pharmacy-closed-rx'
+            && isValidPharmacyClosedRxData(incoming().data)
             && isActiveStaff()
           )
         );

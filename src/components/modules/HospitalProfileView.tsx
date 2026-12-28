@@ -500,7 +500,7 @@ export function HospitalProfileView({ branding, canEdit, onSave }: Props) {
                 label="Top Margin / Letterhead Gap"
                 value={current.topMarginMm}
                 min={0}
-                max={60}
+                max={90}
                 step={1}
                 unit="mm"
                 disabled={!canEdit}

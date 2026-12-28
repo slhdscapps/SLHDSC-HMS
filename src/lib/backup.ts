@@ -517,18 +517,17 @@ export async function downloadFullBackupJson(
   const fileName = `ShriLakshmi_FULL_BACKUP_${backupTimestampSlug(new Date(payload.createdAtIso))}.json`;
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   triggerDownload(blob, fileName);
-  if (isAdmin) {
-    await saveSetting('last-backup', {
-      dateStr: payload.dateStr,
-      iso: payload.createdAtIso,
-      localDisplay: payload.createdAtLocal,
-      format: 'JSON',
-      totalRecords: payload.totalRecords,
-      collectionsCount: Object.keys(payload.collections).length,
-      byName: createdByName,
-      fileName,
-    });
-  }
+  await saveSetting('last-backup', {
+    dateStr: payload.dateStr,
+    iso: payload.createdAtIso,
+    localDisplay: payload.createdAtLocal,
+    format: 'JSON',
+    destination: 'Computer',
+    totalRecords: payload.totalRecords,
+    collectionsCount: Object.keys(payload.collections).length,
+    byName: (createdByName || 'Staff').trim().slice(0, 120),
+    fileName,
+  });
   return payload;
 }
 
@@ -637,21 +636,19 @@ export async function downloadFullBackupZip(
   );
   triggerDownload(content, fileName);
 
-  if (isAdmin) {
-    await saveSetting('last-backup', {
-      dateStr: payload.dateStr,
-      iso: payload.createdAtIso,
-      localDisplay: payload.createdAtLocal,
-      format: 'ZIP',
-      destination: 'Computer',
-      totalRecords: payload.totalRecords,
-      collectionsCount: Object.keys(payload.collections).length,
-      filesIncluded,
-      filesMissing,
-      byName: createdByName,
-      fileName,
-    });
-  }
+  await saveSetting('last-backup', {
+    dateStr: payload.dateStr,
+    iso: payload.createdAtIso,
+    localDisplay: payload.createdAtLocal,
+    format: 'ZIP',
+    destination: 'Computer',
+    totalRecords: payload.totalRecords,
+    collectionsCount: Object.keys(payload.collections).length,
+    filesIncluded,
+    filesMissing,
+    byName: (createdByName || 'Staff').trim().slice(0, 120),
+    fileName,
+  });
   return { payload, filesIncluded, filesMissing, fileName };
 }
 
@@ -670,24 +667,22 @@ export async function saveFullBackupToDrive(
   onProgress?.('Uploading complete backup archive to Google Drive...');
   const uploaded = await uploadBackupArchiveToDrive(content, fileName, payload.totalRecords);
 
-  if (isAdmin) {
-    await saveSetting('last-backup', {
-      dateStr: payload.dateStr,
-      iso: payload.createdAtIso,
-      localDisplay: payload.createdAtLocal,
-      format: 'ZIP',
-      destination: 'Google Drive',
-      driveFileId: uploaded.fileId,
-      ...(uploaded.webViewLink ? { driveWebViewLink: uploaded.webViewLink } : {}),
-      driveFolderUrl: uploaded.folderUrl,
-      totalRecords: payload.totalRecords,
-      collectionsCount: Object.keys(payload.collections).length,
-      filesIncluded,
-      filesMissing,
-      byName: createdByName,
-      fileName,
-    });
-  }
+  await saveSetting('last-backup', {
+    dateStr: payload.dateStr,
+    iso: payload.createdAtIso,
+    localDisplay: payload.createdAtLocal,
+    format: 'ZIP',
+    destination: 'Google Drive',
+    driveFileId: uploaded.fileId,
+    ...(uploaded.webViewLink ? { driveWebViewLink: uploaded.webViewLink } : {}),
+    driveFolderUrl: uploaded.folderUrl,
+    totalRecords: payload.totalRecords,
+    collectionsCount: Object.keys(payload.collections).length,
+    filesIncluded,
+    filesMissing,
+    byName: (createdByName || 'Staff').trim().slice(0, 120),
+    fileName,
+  });
   return {
     payload,
     filesIncluded,

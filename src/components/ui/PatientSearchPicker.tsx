@@ -130,7 +130,7 @@ export function PatientSearchPicker({
     const looksLikePhone = digitsOnly.length >= 5 && digitsOnly.length >= trimmed.replace(/[\s+\-()]/g, '').length;
     setFamilyRefName(null);
     setQuickForm({
-      fullName: looksLikePhone ? '' : trimmed,
+      fullName: looksLikePhone ? '' : trimmed.toUpperCase(),
       gender: 'Male',
       dob: '',
       age: '',
@@ -163,7 +163,7 @@ export function PatientSearchPicker({
 
   const handleQuickSave = async () => {
     if (!quickCreatePatient || quickSaving) return;
-    const fullName = quickForm.fullName.trim();
+    const fullName = quickForm.fullName.trim().toUpperCase();
     const phone = quickForm.phone.trim();
     if (!fullName) {
       setQuickError('Please enter patient name.');
@@ -274,13 +274,23 @@ export function PatientSearchPicker({
                   </div>
                 )}
                 <div className="grid sm:grid-cols-3 gap-3">
-                  <Field label="Name" required className="sm:col-span-2">
+                  <Field label="Name (Capital Letters Only)" required className="sm:col-span-2">
                     <input
                       autoFocus
                       value={quickForm.fullName}
-                      onChange={(e) => setQuickForm((prev) => ({ ...prev, fullName: e.target.value }))}
-                      placeholder="Patient full name"
-                      className={inputCls}
+                      onChange={(e) => {
+                        const el = e.currentTarget;
+                        const pos = el.selectionStart;
+                        const upper = el.value.toUpperCase();
+                        setQuickForm((prev) => ({ ...prev, fullName: upper }));
+                        requestAnimationFrame(() => {
+                          if (document.activeElement === el && pos !== null) {
+                            el.setSelectionRange(pos, pos);
+                          }
+                        });
+                      }}
+                      placeholder="PATIENT FULL NAME"
+                      className={`${inputCls} uppercase`}
                     />
                   </Field>
                   <Field label="Gender" required>

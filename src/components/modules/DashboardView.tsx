@@ -31,6 +31,7 @@ import {
   ClipboardList,
   FileText,
   Plus,
+  Cloud,
 } from 'lucide-react';
 import {
   Admission,
@@ -92,6 +93,8 @@ interface Props {
   canSeeFinance: boolean;
   isAdmin?: boolean;
   accessMode?: 'admin' | 'pharmacy' | 'staff';
+  onSaveToDrive?: () => void;
+  savingDriveBackup?: boolean;
 }
 
 function dashToMillis(val: unknown): number {
@@ -184,6 +187,8 @@ export function DashboardView({
   canSeeFinance,
   isAdmin = true,
   accessMode,
+  onSaveToDrive,
+  savingDriveBackup = false,
 }: Props) {
   const { isDark } = useTheme();
   const [customizeOpen, setCustomizeOpen] = useState(false);
@@ -625,6 +630,18 @@ export function DashboardView({
               >
                 <IndianRupee className="w-4 h-4" />
                 {resolvedMode === 'admin' ? 'Daily Close' : resolvedMode === 'pharmacy' ? 'Counter Close & Dues' : 'Day Close'}
+              </button>
+            )}
+            {(resolvedMode === 'staff' || resolvedMode === 'pharmacy') && onSaveToDrive && (
+              <button
+                type="button"
+                disabled={savingDriveBackup}
+                onClick={onSaveToDrive}
+                className={btnSecondaryCls}
+                title="Automatically save a complete backup (.zip) to Google Drive"
+              >
+                <Cloud className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
+                {savingDriveBackup ? 'Saving to Drive...' : 'Save to Drive'}
               </button>
             )}
             {resolvedMode === 'admin' && (

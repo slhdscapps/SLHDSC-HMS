@@ -27,7 +27,7 @@ import {
 } from '../../lib/types';
 import { nowDisplay, todayStr } from '../../lib/firebase';
 import { checkAllergyConflicts, formatBpInput } from '../../lib/clinical';
-import { downloadPrescriptionPdf } from '../../lib/pdf';
+import { getPrescriptionPrintBrandName, printPrescriptionPdf } from '../../lib/pdf';
 import {
   Modal,
   Field,
@@ -40,6 +40,7 @@ import {
   formatCurrency,
 } from '../ui/Primitives';
 import { PatientSearchPicker } from '../ui/PatientSearchPicker';
+import { RxMedicineInput } from '../ui/MedicineSearchPicker';
 
 interface Props {
   appointments: Appointment[];
@@ -73,13 +74,16 @@ const OPD_TEMPLATES: {
     instructions: 'Adequate hydration, warm saline gargles, rest.',
     items: [
       {
-        name: 'Paracetamol 650mg Tablet',
-        genericName: 'Acetaminophen',
+        name: 'Dolo 650',
+        brandName: 'Dolo 650',
+        genericName: 'Paracetamol 650mg',
+        composition: 'Paracetamol 650mg',
         dosage: '1 tab',
         frequency: 'TDS',
         duration: '5 days',
         quantity: 15,
         foodTiming: 'After food',
+        instructions: '',
       },
     ],
   },
@@ -89,13 +93,16 @@ const OPD_TEMPLATES: {
     instructions: 'Low-glycemic diet, 30 min daily walk, monitor fasting sugar.',
     items: [
       {
-        name: 'Metformin 500mg SR Tablet',
-        genericName: 'Metformin',
+        name: 'Glycomet 500 SR',
+        brandName: 'Glycomet 500 SR',
+        genericName: 'Metformin 500mg SR',
+        composition: 'Metformin 500mg SR',
         dosage: '1 tab',
         frequency: 'BD',
         duration: '30 days',
         quantity: 60,
         foodTiming: 'After food',
+        instructions: '',
       },
     ],
   },
@@ -105,22 +112,28 @@ const OPD_TEMPLATES: {
     instructions: 'Low-salt diet, daily BP monitoring.',
     items: [
       {
-        name: 'Telmisartan 40mg Tablet',
-        genericName: 'Telmisartan',
+        name: 'Telma 40',
+        brandName: 'Telma 40',
+        genericName: 'Telmisartan 40mg',
+        composition: 'Telmisartan 40mg',
         dosage: '1 tab',
         frequency: 'OD',
         duration: '30 days',
         quantity: 30,
         foodTiming: 'Before breakfast',
+        instructions: '',
       },
       {
-        name: 'Ecosprin 75mg Tablet',
-        genericName: 'Aspirin',
+        name: 'Ecosprin 75',
+        brandName: 'Ecosprin 75',
+        genericName: 'Aspirin 75mg',
+        composition: 'Aspirin 75mg',
         dosage: '1 tab',
         frequency: 'OD',
         duration: '30 days',
         quantity: 30,
         foodTiming: 'After lunch',
+        instructions: '',
       },
     ],
   },
@@ -130,13 +143,16 @@ const OPD_TEMPLATES: {
     instructions: 'Avoid spicy/oily foods, small frequent meals.',
     items: [
       {
-        name: 'Pantoprazole 40mg Tablet',
-        genericName: 'Pantoprazole',
+        name: 'Pan 40',
+        brandName: 'Pan 40',
+        genericName: 'Pantoprazole 40mg',
+        composition: 'Pantoprazole 40mg',
         dosage: '1 tab',
         frequency: 'OD',
         duration: '14 days',
         quantity: 14,
         foodTiming: 'Before breakfast',
+        instructions: '',
       },
     ],
   },
@@ -144,12 +160,15 @@ const OPD_TEMPLATES: {
 
 const BLANK_RX_ITEM = (): RxMedicineItem => ({
   name: '',
+  brandName: '',
   genericName: '',
+  composition: '',
   dosage: '1 tab',
   frequency: 'BD',
   duration: '5 days',
   quantity: 10,
   foodTiming: 'After food',
+  instructions: '',
 });
 
 export function OpdView({
@@ -221,7 +240,7 @@ export function OpdView({
     () =>
       checkAllergyConflicts(
         selectedPatient?.allergies,
-        rxItems.flatMap((i) => [i.name, i.genericName || ''].filter(Boolean))
+        rxItems.flatMap((i) => [i.name, i.brandName || '', i.genericName || '', i.composition || ''].filter(Boolean))
       ),
     [selectedPatient, rxItems]
   );
@@ -301,7 +320,19 @@ export function OpdView({
     const d = doctors.find((x) => x.id === doctorId);
     if (!p || !d) return;
 
-    const validItems = rxItems.filter((i) => i.name.trim()).slice(0, 25);
+    const validItems = rxItems
+      .filter((i) => (i.brandName || i.name || '').trim())
+      .slice(0, 25)
+      .map((i) => {
+        const brand = getPrescriptionPrintBrandName(i);
+        const combo = (i.composition || i.genericName || '').trim();
+        return {
+          ...i,
+          name: brand,
+          brandName: brand,
+          ...(combo ? { genericName: combo, composition: combo } : {}),
+        };
+      });
     const labNames = selectedLabTests.map((t) => t.name).slice(0, 15);
 
     setSaving(true);
@@ -356,7 +387,23 @@ export function OpdView({
         };
         await onSavePrescription(rxPayload);
         if (printRxOnSave) {
-          downloadPrescriptionPdf({ ...rxPayload, id: 'preview', createdBy: staffName }, p);
+          printPrescriptionPdf(
+            { ...rxPayload, id: 'preview', createdBy: staffName },
+            p,
+            d,
+            {
+              id: typeof consultId === 'string' && consultId ? consultId : 'preview',
+              patientId: p.id,
+              patientName: p.fullName,
+              doctorId: d.id,
+              doctorName: d.name,
+              date: today,
+              vitals: { bp, pulse, temp, spo2, weight },
+              symptoms: symptoms.trim(),
+              diagnosis: diagnosis.trim(),
+              createdBy: staffName,
+            }
+          );
         }
       }
 
@@ -745,51 +792,60 @@ export function OpdView({
                     </div>
                   )}
 
-                  <datalist id="opd-rx-meds">
-                    {medicines.map((m) => (
-                      <option
-                        key={m.id}
-                        value={`${m.brandName || m.name}${m.strength ? ` ${m.strength}` : ''}`}
-                      >
-                        {m.genericName || m.composition || m.category} · Stock {m.stockQty}
-                      </option>
-                    ))}
-                  </datalist>
-
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
+                    <div className="hidden sm:grid sm:grid-cols-[minmax(0,3fr)_minmax(0,1.15fr)_minmax(0,1.05fr)_minmax(0,1.15fr)_minmax(0,0.75fr)_minmax(0,1.9fr)_28px] gap-2 text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8] px-0.5">
+                      <span>Medicine (Brand + Combination)</span>
+                      <span>Dosage</span>
+                      <span>Frequency</span>
+                      <span>Duration</span>
+                      <span>Qty</span>
+                      <span>Instructions</span>
+                      <span />
+                    </div>
                     {rxItems.map((it, idx) => (
-                      <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                        <input
-                          list="opd-rx-meds"
-                          placeholder="Medicine name (leave blank to skip Rx)"
-                          value={it.name}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            const match = medicines.find(
-                              (m) => `${m.brandName || m.name}${m.strength ? ` ${m.strength}` : ''}` === val
-                            );
-                            setRxItems((prev) =>
-                              prev.map((row, i) =>
-                                i === idx ? { ...row, name: val, genericName: match?.genericName || row.genericName } : row
-                              )
-                            );
-                          }}
-                          className={`${inputCls} col-span-12 sm:col-span-4`}
-                        />
+                      <div
+                        key={idx}
+                        className="grid grid-cols-12 sm:grid-cols-[minmax(0,3fr)_minmax(0,1.15fr)_minmax(0,1.05fr)_minmax(0,1.15fr)_minmax(0,0.75fr)_minmax(0,1.9fr)_28px] gap-2 items-start p-2 sm:p-0 rounded-lg sm:rounded-none border border-[#E2E8F0] dark:border-[#1E293B] sm:border-0"
+                      >
+                        <div className="col-span-12 sm:col-span-1">
+                          <RxMedicineInput
+                            medicines={medicines}
+                            value={it.brandName || it.name}
+                            combination={it.composition || it.genericName || ''}
+                            placeholder="Medicine brand or combination (blank to skip)"
+                            onChange={(patch) => {
+                              setRxItems((prev) =>
+                                prev.map((row, i) =>
+                                  i === idx
+                                    ? {
+                                        ...row,
+                                        name: patch.name,
+                                        brandName: patch.brandName,
+                                        genericName: patch.genericName,
+                                        composition: patch.composition,
+                                      }
+                                    : row
+                                )
+                              );
+                            }}
+                          />
+                        </div>
                         <input
                           placeholder="Dosage"
                           value={it.dosage}
-                          onChange={(e) =>
-                            setRxItems((prev) => prev.map((row, i) => (i === idx ? { ...row, dosage: e.target.value } : row)))
-                          }
-                          className={`${inputCls} col-span-4 sm:col-span-2`}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setRxItems((prev) => prev.map((row, i) => (i === idx ? { ...row, dosage: val } : row)));
+                          }}
+                          className={`${inputCls} col-span-6 sm:col-span-1`}
                         />
                         <select
                           value={it.frequency}
-                          onChange={(e) =>
-                            setRxItems((prev) => prev.map((row, i) => (i === idx ? { ...row, frequency: e.target.value } : row)))
-                          }
-                          className={`${inputCls} col-span-4 sm:col-span-2`}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setRxItems((prev) => prev.map((row, i) => (i === idx ? { ...row, frequency: val } : row)));
+                          }}
+                          className={`${inputCls} col-span-6 sm:col-span-1`}
                         >
                           {['OD', 'BD', 'TDS', 'QID', 'SOS', 'HS'].map((f) => (
                             <option key={f} value={f}>{f}</option>
@@ -798,23 +854,49 @@ export function OpdView({
                         <input
                           placeholder="Duration"
                           value={it.duration}
-                          onChange={(e) =>
-                            setRxItems((prev) => prev.map((row, i) => (i === idx ? { ...row, duration: e.target.value } : row)))
-                          }
-                          className={`${inputCls} col-span-4 sm:col-span-2`}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setRxItems((prev) => prev.map((row, i) => (i === idx ? { ...row, duration: val } : row)));
+                          }}
+                          className={`${inputCls} col-span-6 sm:col-span-1`}
                         />
-                        <select
-                          value={it.foodTiming || 'After food'}
-                          onChange={(e) =>
-                            setRxItems((prev) => prev.map((row, i) => (i === idx ? { ...row, foodTiming: e.target.value } : row)))
-                          }
-                          className={`${inputCls} col-span-9 sm:col-span-1`}
-                        >
-                          <option value="After food">After</option>
-                          <option value="Before food">Before</option>
-                          <option value="Before breakfast">Empty St</option>
-                          <option value="With food">With</option>
-                        </select>
+                        <input
+                          type="number"
+                          min={1}
+                          placeholder="Qty"
+                          value={it.quantity}
+                          onChange={(e) => {
+                            const val = Math.max(1, Number(e.target.value) || 1);
+                            setRxItems((prev) => prev.map((row, i) => (i === idx ? { ...row, quantity: val } : row)));
+                          }}
+                          className={`${inputCls} col-span-6 sm:col-span-1 font-mono tabular-nums`}
+                        />
+                        <div className="col-span-10 sm:col-span-1 space-y-1">
+                          <select
+                            value={it.foodTiming || 'After food'}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setRxItems((prev) => prev.map((row, i) => (i === idx ? { ...row, foodTiming: val } : row)));
+                            }}
+                            className={inputCls}
+                          >
+                            <option value="After food">After food</option>
+                            <option value="Before food">Before food</option>
+                            <option value="Before breakfast">Before breakfast</option>
+                            <option value="With food">With food</option>
+                            <option value="At bedtime">At bedtime</option>
+                            <option value="As directed">As directed</option>
+                          </select>
+                          <input
+                            placeholder="Extra note (optional)"
+                            value={it.instructions || ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setRxItems((prev) => prev.map((row, i) => (i === idx ? { ...row, instructions: val } : row)));
+                            }}
+                            className={`${inputCls} py-1 text-[11px]`}
+                          />
+                        </div>
                         <button
                           type="button"
                           onClick={() =>
@@ -822,7 +904,7 @@ export function OpdView({
                               prev.length > 1 ? prev.filter((_, i) => i !== idx) : [BLANK_RX_ITEM()]
                             )
                           }
-                          className="col-span-3 sm:col-span-1 p-2 text-[#94A3B8] hover:text-[#DC2626] justify-self-center cursor-pointer"
+                          className="col-span-2 sm:col-span-1 h-9 flex items-center justify-center text-[#94A3B8] hover:text-[#DC2626] cursor-pointer"
                           title="Remove medicine row"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -847,7 +929,7 @@ export function OpdView({
                         className="rounded border-[#CBD5E1]"
                       />
                       <Printer className="w-3.5 h-3.5 text-[#0F766E] dark:text-[#2DD4BF]" />
-                      Download / Print Rx PDF on save
+                      Print Rx on letterhead on save
                     </label>
                   </div>
 
